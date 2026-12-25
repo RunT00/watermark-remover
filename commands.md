@@ -22,6 +22,10 @@ python remove_watermark_batch.py -t "新文案A,新文案B" --angle 25 --angle-r
 
 python remove_watermark_batch.py --overwrite
 
+### 6. 把未匹配（无水印）的原图原样复制到 output/（保留原格式与字节）
+
+python remove_watermark_batch.py --copy-unmatched
+
 ## fix_missed_gui.py
 
 ### 1. 零参数运行：自动打开 ./output（含子目录）逐张补刀，加载 ./stamps 模板，按 S 原地覆盖

@@ -90,6 +90,7 @@ python remove_watermark_batch.py --debug --overwrite --dilate 3
 - `-t "文案A,文案B" --angle 25 --angle-range 8`：暂无截图模板时使用系统字体兜底扫描
 - `--mask-thr 0.13` / `--dilate 2` / `--close-k 3`：微调修补掩膜的阈值、膨胀次数与闭运算核大小
 - `--mode auto`：先尝试带残差自检的 Alpha 逆混合，失败再回退修补（默认 `inpaint` 搭配 LaMa 最稳）
+- `--copy-unmatched`：将未匹配（无水印）的原图按原格式与原始字节直接复制到 `output/`
 - `--cleanup telea`：临时切换 OpenCV Telea 快速预览定位
 
 ### 3. 人工补刀漏检处

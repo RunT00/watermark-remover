@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import glob
 import platform
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -1200,6 +1201,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="inpaint=统一窄笔画修补（搭配 lama 最稳，默认）；auto=先尝试带残差自检的逆混合")
     p.add_argument("--cleanup", choices=["lama", "telea", "none"], default="lama", help="修补后端（默认 lama）")
     p.add_argument("--overwrite", action="store_true", help="覆盖 output/ 里已存在的同名成品")
+    p.add_argument("--copy-unmatched", action="store_true", help="将未匹配（无水印）的原图原样复制到 output/（保留原格式与字节）")
     p.add_argument("--debug", action="store_true", help="在 debug/ 中输出标注框与模板提取图")
     return p
 
@@ -1265,6 +1267,7 @@ def main() -> int:
     for idx, img_path in enumerate(images, 1):
         if single_file_out:
             out_path = out_arg
+            copy_path = out_arg
             rel_key = img_path.name
             dbg_path = debug_dir / f"{img_path.stem}_debug.png"
         else:
@@ -1272,10 +1275,14 @@ def main() -> int:
             rel_path = Path(rel)
             stem_out = f"{rel_path.stem}_clean.png" if same_dir_mode else f"{rel_path.stem}.png"
             out_path = out_dir / rel_path.parent / stem_out
+            copy_path = out_dir / rel_path
             rel_key = str(rel_path)
             dbg_path = debug_dir / rel_path.parent / f"{rel_path.stem}_debug.png"
 
-        if out_path.exists() and not args.overwrite:
+        already_done = out_path.exists() or (
+            args.copy_unmatched and not same_dir_mode and not single_file_out and copy_path.exists()
+        )
+        if already_done and not args.overwrite:
             print(f"[{idx}/{len(images)}] [跳过] {rel_key}（output 中已存在，加 --overwrite 可重跑）")
             skipped_cnt += 1
             continue
@@ -1306,7 +1313,12 @@ def main() -> int:
                                 (max(2, b_loc[0]), max(14, b_loc[1] - 4)),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1, cv2.LINE_AA)
                     imwrite_unicode(dbg_path, vis_u)
-            print(f"[{idx}/{len(images)}] [未匹配] {rel_key} | {diag}")
+            if args.copy_unmatched and not same_dir_mode and not single_file_out:
+                copy_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(img_path, copy_path)
+                print(f"[{idx}/{len(images)}] [未匹配-已复制] {rel_key} | {diag} -> {copy_path}")
+            else:
+                print(f"[{idx}/{len(images)}] [未匹配] {rel_key} | {diag}")
             unmatched_records.append((rel_key, diag))
             continue
 
