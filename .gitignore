@@ -1,0 +1,27 @@
+# Local IDE & Python caches
+.vscode/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# User data & watermark templates (NEVER commit personal images or stamps)
+input/
+output/
+stamps/
+stamps_backup/
+raw_stamps/
+debug/
+final/
+temp/
+
+# Model weights
+*.pt
+*.pth
+*.onnx

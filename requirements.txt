@@ -1,0 +1,8 @@
+opencv-python>=4.8.0
+numpy>=1.24.0
+pillow>=10.0.0
+
+# Optional (strongly recommended for best inpainting quality):
+# Note: simple-lama-inpainting relies on torch.jit.load, which requires PyTorch <= 2.15
+# torch<=2.15.0
+# simple-lama-inpainting>=0.1.2
