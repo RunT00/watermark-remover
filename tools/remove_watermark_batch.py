@@ -46,6 +46,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
+import functools
 import gc
 import glob
 import json
@@ -1408,9 +1410,37 @@ def parse_texts_arg(raw_texts: Optional[str]) -> List[str]:
 
 
 def _natural_sort_key(p: Path) -> List[object]:
-    """Natural numeric sort: (1) < (2) < ... < (9) < (10) < (11) < ... < (100)."""
+    """Fallback natural numeric sort for non-Windows platforms."""
     s = str(p).lower()
     return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", s)]
+
+
+def _get_win_strcmp_logical():
+    if sys.platform != "win32":
+        return None
+    try:
+        fn = ctypes.windll.shlwapi.StrCmpLogicalW
+        fn.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        fn.restype = ctypes.c_int
+        return fn
+    except Exception:
+        return None
+
+
+_WIN_STRCMP_LOGICAL = _get_win_strcmp_logical()
+
+
+def sort_paths_natural(paths: Sequence[Path]) -> List[Path]:
+    """Sort paths using Windows File Explorer order (StrCmpLogicalW) when on Windows."""
+    if _WIN_STRCMP_LOGICAL is not None:
+        cmp_fn = _WIN_STRCMP_LOGICAL
+        def _cmp(a: Path, b: Path) -> int:
+            c = cmp_fn(str(a.parent), str(b.parent))
+            if c != 0:
+                return c
+            return cmp_fn(a.name, b.name)
+        return sorted(paths, key=functools.cmp_to_key(_cmp))
+    return sorted(paths, key=_natural_sort_key)
 
 
 def collect_images(input_path: Path, exclude_dirs: Sequence[Path]) -> List[Path]:
@@ -1419,7 +1449,7 @@ def collect_images(input_path: Path, exclude_dirs: Sequence[Path]) -> List[Path]
     if not input_path.is_dir():
         return []
     imgs: List[Path] = []
-    for p in sorted(input_path.rglob("*"), key=_natural_sort_key):
+    for p in sort_paths_natural(list(input_path.rglob("*"))):
         if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
             continue
         if any(is_inside_dir(p, ex) for ex in exclude_dirs):

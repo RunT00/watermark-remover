@@ -105,6 +105,8 @@ class BatchManager:
         self.review = 0
         self.started_at = 0.0
         self.finished_at = 0.0
+        self._proc_times: List[float] = []
+        self._cur_img_t0 = 0.0
         self.current_file = ""
         self.matched_stats: Dict[str, int] = {}
         self.logs: List[str] = []
@@ -352,10 +354,22 @@ class BatchManager:
             if self.started_at > 0:
                 end_t = time.time() if self.running else (self.finished_at or time.time())
                 elapsed = max(0.0, end_t - self.started_at)
-            eta = 0.0
+            eta: Optional[float] = None
             processed = self.done - self.skipped
-            if self.running and self.done > 0 and self.total > self.done:
-                eta = (elapsed / self.done) * (self.total - self.done)
+            remaining = max(0, self.total - self.done)
+            if self.running and remaining > 0 and self._proc_times:
+                recent = self._proc_times[-12:]
+                if len(recent) >= 5:
+                    # Trim the single highest & lowest outlier so VLM/unmatched spikes don't swing ETA
+                    s_rec = sorted(recent)[1:-1]
+                    avg_dt = sum(s_rec) / len(s_rec)
+                else:
+                    avg_dt = sum(recent) / len(recent)
+                cur_el = (time.perf_counter() - self._cur_img_t0) if self._cur_img_t0 > 0 else 0.0
+                rem_cur = max(0.0, avg_dt - cur_el) if cur_el > 0 else avg_dt
+                eta = rem_cur + avg_dt * max(0, remaining - 1)
+            elif self.running and remaining == 0:
+                eta = 0.0
             return {
                 "running": self.running,
                 "discover_running": self.discover_running,
@@ -372,7 +386,7 @@ class BatchManager:
                 "unmatched": self.unmatched,
                 "review": self.review,
                 "elapsed": round(elapsed, 1),
-                "eta": round(eta, 1),
+                "eta": round(eta, 1) if eta is not None else None,
                 "current_file": self.current_file,
                 "matched_stats": dict(self.matched_stats),
                 "logs": list(self.logs[-160:]),
@@ -686,6 +700,8 @@ class BatchManager:
             self.review = 0
             self.started_at = time.time()
             self.finished_at = 0.0
+            self._proc_times = []
+            self._cur_img_t0 = 0.0
             self.current_file = ""
             self.matched_stats = {}
             self.logs = []
@@ -915,6 +931,8 @@ class BatchManager:
                     continue
 
                 t0 = time.perf_counter()
+                with self.lock:
+                    self._cur_img_t0 = t0
                 H, W = img.shape[:2]
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
                 hp_cache: Dict[float, np.ndarray] = {}
@@ -991,6 +1009,8 @@ class BatchManager:
                             if flagged:
                                 review_records.append(rel_key)
                             with self.lock:
+                                self._proc_times.append(dt)
+                                self._cur_img_t0 = 0.0
                                 self.done += 1
                                 self.success += 1
                                 self.vlm_fallback += 1
@@ -1026,7 +1046,10 @@ class BatchManager:
                         shutil.copy2(img_path, copy_path)
                         copied = True
                     unmatched_records.append((rel_key, diag))
+                    dt_um = time.perf_counter() - t0
                     with self.lock:
+                        self._proc_times.append(dt_um)
+                        self._cur_img_t0 = 0.0
                         self.done += 1
                         self.unmatched += 1
                         self.results.append({
@@ -1155,6 +1178,8 @@ class BatchManager:
                 lbl_str = "+".join(used_labels)
                 status_k = "review" if flagged else "ok"
                 with self.lock:
+                    self._proc_times.append(dt)
+                    self._cur_img_t0 = 0.0
                     self.done += 1
                     self.success += 1
                     if flagged:
@@ -1197,6 +1222,7 @@ class BatchManager:
         finally:
             with self.lock:
                 self.running = False
+                self._cur_img_t0 = 0.0
                 self.current_file = ""
                 self.finished_at = time.time()
 
@@ -1404,6 +1430,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .res-badge.unmatched { background: #7e22ce; }
   .res-badge.review { background: #dc2626; }
   .res-badge.skipped { background: #475569; }
+  .m-badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; color: #fff; background: #334155; white-space: nowrap; }
+  .m-badge.ok { background: #16a34a; }
+  .m-badge.vlm { background: #d97706; }
+  .m-badge.unmatched { background: #7e22ce; }
+  .m-badge.review { background: #dc2626; }
+  .m-badge.skipped { background: #475569; }
   .res-meta { flex-shrink: 0; padding: 7px 8px 8px; line-height: 1.4; }
   .res-name { font-size: 11px; font-weight: 600; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .res-info { font-size: 10px; color: var(--muted); line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
@@ -1642,6 +1674,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
 <div class="modal" id="modal">
   <div class="modal-top">
     <b id="mTitle">-</b>
+    <span class="m-badge" id="mBadge">-</span>
     <span class="pill" id="mInfo">-</span>
     <div class="spacer"></div>
     <button class="btn sm danger" id="mRestore" data-i18n="btn_restore">恢复原图</button>
@@ -2053,7 +2086,12 @@ function renderModal() {
   const item = filteredResults[modalIdx];
   if (!item) return;
   $("mTitle").textContent = `[${modalIdx + 1}/${filteredResults.length}] ${item.name}`;
-  $("mInfo").textContent = `${localizeBadge(item)} · ${localizeInfo(item.info)}`;
+  const mb = $("mBadge");
+  if (mb) {
+    mb.textContent = localizeBadge(item);
+    mb.className = `m-badge ${item.status || "skipped"}`;
+  }
+  $("mInfo").textContent = localizeInfo(item.info);
   const mr = $("mRestore");
   if (mr) {
     const canRestore = !!(item.input_rel && !(item.status === "unmatched" && item.label === "Restored"));
@@ -2241,7 +2279,9 @@ function applyStatus(s) {
   $("stVlm").textContent = s.vlm_fallback;
   $("stUm").textContent = s.unmatched;
   $("stRv").textContent = s.review;
-  $("stTime").textContent = s.running ? `${fmtSec(s.elapsed)} / ${fmtSec(s.eta)}` : fmtSec(s.elapsed);
+  $("stTime").textContent = s.running
+    ? `${fmtSec(s.elapsed)} / ${s.eta !== null && s.eta !== undefined ? fmtSec(s.eta) : "--"}`
+    : fmtSec(s.elapsed);
 
   const pct = s.total > 0 ? Math.round((s.done / s.total) * 100) : 0;
   $("progPct").textContent = s.discover_running ? "VLM" : `${pct}%`;

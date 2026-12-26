@@ -2509,13 +2509,28 @@ def make_handler(wb: WorkbenchState):
 # ---------------------------------------------------------------------------
 
 def collect_images(target: Path) -> List[Path]:
+    import ctypes
+    import functools
     import re as _re
+    import sys as _sys
     if target.is_file():
         return [target]
     if target.is_dir():
+        items = [p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+        if _sys.platform == "win32":
+            try:
+                cmp_fn = ctypes.windll.shlwapi.StrCmpLogicalW
+                cmp_fn.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+                cmp_fn.restype = ctypes.c_int
+                def _cmp(a: Path, b: Path) -> int:
+                    c = cmp_fn(str(a.parent), str(b.parent))
+                    return c if c != 0 else cmp_fn(a.name, b.name)
+                return sorted(items, key=functools.cmp_to_key(_cmp))
+            except Exception:
+                pass
         def _nat(p: Path):
             return [int(t) if t.isdigit() else t for t in _re.split(r"(\d+)", str(p).lower())]
-        return sorted((p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS), key=_nat)
+        return sorted(items, key=_nat)
     return []
 
 
