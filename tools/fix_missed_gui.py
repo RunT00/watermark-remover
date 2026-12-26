@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gc
 import json
 import secrets
 import threading
@@ -447,6 +448,72 @@ def paste_mask_at_center(mask_canvas: np.ndarray, patch_mask: np.ndarray, cx: in
     return int(np.count_nonzero(sub))
 
 
+def _resolve_lama_device(pref: str = "auto") -> str:
+    raw = str(pref or "auto").strip().lower()
+    if raw in ("", "auto"):
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return "cuda"
+            if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+                return "mps"
+        except Exception:
+            pass
+        return "cpu"
+    if raw == "cpu":
+        return "cpu"
+    if raw == "cuda" or raw.startswith("cuda:"):
+        try:
+            import torch
+            if not torch.cuda.is_available():
+                print(f"[Inpaint] CUDA requested ({raw}) but unavailable; falling back to cpu.")
+                return "cpu"
+            if ":" in raw:
+                idx = int(raw.split(":", 1)[1])
+                if idx < 0 or idx >= torch.cuda.device_count():
+                    return "cuda:0"
+                return f"cuda:{idx}"
+            return "cuda"
+        except Exception:
+            return "cpu"
+    if raw == "mps":
+        try:
+            import torch
+            if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+                return "mps"
+        except Exception:
+            pass
+        return "cpu"
+    return _resolve_lama_device("auto")
+
+
+def _ensure_lama_loaded(lama_box: List[object], device_pref: str = "auto") -> object:
+    import torch
+    target = _resolve_lama_device(device_pref)
+    cur = lama_box[0]
+    if cur is not None:
+        c = str(getattr(cur, "device", "")).lower()
+        t = target.lower()
+        if c == t or (c, t) in (("cuda", "cuda:0"), ("cuda:0", "cuda")):
+            return cur
+        old_dev = str(getattr(cur, "device", "unknown"))
+        lama_box[0] = None
+        del cur
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        print(f"[Inpaint] Switching SimpleLama device: {old_dev} -> {target}")
+    from simple_lama_inpainting import SimpleLama
+    inst = SimpleLama(device=torch.device(target))
+    lama_box[0] = inst
+    extra = ""
+    if target.startswith("cuda") and torch.cuda.is_available():
+        idx = int(target.split(":", 1)[1]) if ":" in target else 0
+        extra = f" - {torch.cuda.get_device_name(idx)}"
+    print(f"[Inpaint] Loaded SimpleLama on {target}{extra} (reused for subsequent clicks)")
+    return inst
+
+
 def inpaint_masked_crop(
     img_bgr: np.ndarray,
     mask_u8: np.ndarray,
@@ -455,6 +522,7 @@ def inpaint_masked_crop(
     context_pad: int = 192,
     min_crop: int = 512,
     edge_pad: int = 32,
+    lama_device: str = "auto",
 ) -> Tuple[np.ndarray, str]:
     ys, xs = np.where(mask_u8 > 0)
     if len(xs) == 0:
@@ -505,13 +573,10 @@ def inpaint_masked_crop(
     repaired_crop = None
     if method == "lama":
         try:
-            if lama_box[0] is None:
-                from simple_lama_inpainting import SimpleLama
-                lama_box[0] = SimpleLama()
-                print("[Inpaint] Loaded SimpleLama model (reused for subsequent clicks)")
+            lama = _ensure_lama_loaded(lama_box, lama_device)
             pil_i = Image.fromarray(cv2.cvtColor(work_img_8, cv2.COLOR_BGR2RGB))
             pil_m = Image.fromarray(work_mask_8).convert("L")
-            out_arr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)
+            out_arr = cv2.cvtColor(np.array(lama(pil_i, pil_m)), cv2.COLOR_RGB2BGR)
             repaired_crop = out_arr[pt:pt + crop_h, pl:pl + crop_w]
             used_backend = "lama"
         except Exception as e:
@@ -931,7 +996,13 @@ class WorkbenchState:
             return 0, self.last_backend, 0.0
         self._push_undo_locked()
         t0 = time.perf_counter()
-        self.curr_img, used = inpaint_masked_crop(self.curr_img, mask_u8, self.args.cleanup, self.lama_box)
+        self.curr_img, used = inpaint_masked_crop(
+            self.curr_img,
+            mask_u8,
+            self.args.cleanup,
+            self.lama_box,
+            lama_device=getattr(self.args, "lama_device", "auto"),
+        )
         dt = (time.perf_counter() - t0) * 1000.0
         self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
         self.dirty_set.add(self.img_idx)
@@ -2473,6 +2544,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", help="Custom output path (default: overwrite ./output in place; use --save-copy to keep originals)")
     p.add_argument("--save-copy", action="store_true", help="Save as *_fixed.png instead of overwriting")
     p.add_argument("--cleanup", choices=["lama", "telea"], default="lama", help="Inpainting backend (default: lama)")
+    p.add_argument("--lama-device", default="auto", help="LaMa compute device: auto / cuda / cuda:0 / mps / cpu (default: auto)")
     p.add_argument("--scale", type=float, default=1.0, help="Initial template scale (default: 1.0)")
     p.add_argument("--angle", type=float, default=0.0, help="Initial extra rotation angle (default: 0.0)")
     p.add_argument("--dilate", type=int, default=3, choices=[0, 1, 2, 3, 4, 5, 6], help="Mask dilation pixels (default: 3)")

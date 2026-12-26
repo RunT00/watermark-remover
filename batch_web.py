@@ -121,7 +121,23 @@ class BatchManager:
         self.fix_wb: Optional[fg.WorkbenchState] = None
         self.media_rev = 1
         self.config_path = self.base_dir / ".workbench_config.json"
-        self.ui_lang = str(self.load_prefs().get("_lang", "zh") or "zh")
+        _init_prefs = self.load_prefs()
+        self.ui_lang = str(_init_prefs.get("_lang", "zh") or "zh")
+        self.lama_device = str(_init_prefs.get("cfgLamaDevice", "auto") or "auto").strip().lower()
+        self._device_info: Optional[Dict[str, object]] = None
+
+    def _get_device_info(self) -> Dict[str, object]:
+        if self._device_info is None:
+            self._device_info = rwb.detect_lama_devices()
+        return self._device_info
+
+    def get_runtime_info(self) -> Dict[str, object]:
+        info = dict(self._get_device_info())
+        inst = self.lama_box[0]
+        info["selected"] = self.lama_device
+        info["lama_loaded"] = inst is not None
+        info["lama_device"] = str(getattr(inst, "device", "")) if inst is not None else ""
+        return info
 
     def _tr(self, zh: str, en: str) -> str:
         return en if self.ui_lang == "en" else zh
@@ -148,11 +164,17 @@ class BatchManager:
             self.config_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
             if clean.get("_lang") in ("zh", "en"):
                 self.ui_lang = str(clean["_lang"])
+            if "cfgLamaDevice" in clean and clean["cfgLamaDevice"]:
+                dev_pref = str(clean["cfgLamaDevice"]).strip().lower()
+                self.lama_device = dev_pref
+                if self.fix_wb is not None:
+                    self.fix_wb.args.lama_device = dev_pref
         return {"ok": True}
 
     def _build_fix_args(self) -> argparse.Namespace:
         return argparse.Namespace(
             cleanup="lama",
+            lama_device=self.lama_device,
             scale=1.0,
             angle=0.0,
             dilate=3,
@@ -320,6 +342,7 @@ class BatchManager:
             "media_rev": self.media_rev,
             "stamps": self.list_stamps_info(st_dir),
             "prefs": self.load_prefs(),
+            "runtime": self.get_runtime_info(),
             "status": self.get_status(),
         }
 
@@ -354,6 +377,7 @@ class BatchManager:
                 "matched_stats": dict(self.matched_stats),
                 "logs": list(self.logs[-160:]),
                 "results": list(self.results),
+                "runtime": self.get_runtime_info(),
             }
 
     def upload_stamp(self, filename: str, data_b64: str) -> Dict[str, object]:
@@ -597,6 +621,11 @@ class BatchManager:
         try:
             mode = str(cfg.get("mode", "inpaint"))
             cleanup = str(cfg.get("cleanup", "lama"))
+            lama_device = str(cfg.get("lama_device", self.lama_device) or "auto").strip().lower()
+            with self.lock:
+                self.lama_device = lama_device
+                if self.fix_wb is not None:
+                    self.fix_wb.args.lama_device = lama_device
             min_scale = float(cfg.get("min_scale", 0.35))
             max_scale = float(cfg.get("max_scale", 2.50))
             angle_search = float(cfg.get("stamp_angle_search", 16.0))
@@ -692,8 +721,11 @@ class BatchManager:
             unmatched_records: List[Tuple[str, str]] = []
             review_records: List[str] = []
 
+            dev_tag = f" ({rwb.resolve_lama_device(lama_device)})" if cleanup == "lama" else ""
             self._append_log(
-                f"开始批处理：{len(images)} 张 | 模板 {len(stamps)} 个 | {mode}/{cleanup}" if self.ui_lang != "en" else f"Starting batch: {len(images)} images | stamps={len(stamps)} | {mode}/{cleanup}"
+                (f"开始批处理：{len(images)} 张 | 模板 {len(stamps)} 个 | {mode}/{cleanup}{dev_tag}"
+                 if self.ui_lang != "en"
+                 else f"Starting batch: {len(images)} images | stamps={len(stamps)} | {mode}/{cleanup}{dev_tag}")
                 + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'})" if vlm_url else "")
             )
 
@@ -785,7 +817,7 @@ class BatchManager:
                                     cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
                                     cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
                                                 cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
-                            out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, lama_box)
+                            out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, lama_box, lama_device=lama_device)
                             flagged = False
                             if vlm_verify:
                                 for pb in padded_boxes:
@@ -794,7 +826,7 @@ class BatchManager:
                                         rmask = np.zeros(gray.shape, dtype=np.uint8)
                                         for rb in res_boxes:
                                             rmask = cv2.bitwise_or(rmask, rwb.build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
-                                        out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box)
+                                        out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box, lama_device=lama_device)
                                         with self.lock:
                                             self.vlm_retry += 1
                                         still_ok, _ = rwb.vlm_verify_patch(out_u8, pb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
@@ -941,7 +973,7 @@ class BatchManager:
 
                 out_u8 = np.clip(out, 0, 255).astype(np.uint8)
                 if int(np.count_nonzero(repair_mask)) > 0:
-                    out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, lama_box)
+                    out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, lama_box, lama_device=lama_device)
 
                 flagged = False
                 if vlm_url and vlm_verify and all_hits:
@@ -952,7 +984,7 @@ class BatchManager:
                             rmask = np.zeros(gray.shape, dtype=np.uint8)
                             for rx1, ry1, rx2, ry2 in res_boxes:
                                 cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
-                            out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box)
+                            out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box, lama_device=lama_device)
                             with self.lock:
                                 self.vlm_retry += 1
                             still_ok, _ = rwb.vlm_verify_patch(out_u8, hb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
@@ -1325,6 +1357,17 @@ BATCH_HTML = r"""<!DOCTYPE html>
           <div class="field"><label data-i18n="lbl_mode">修补模式</label><select id="cfgMode"><option value="inpaint">inpaint (推荐)</option><option value="auto">auto (逆混合优先)</option></select></div>
           <div class="field"><label data-i18n="lbl_cleanup">修补后端</label><select id="cfgCleanup"><option value="lama">LaMa (推荐)</option><option value="telea">Telea (快速)</option><option value="none">none (仅检测)</option></select></div>
         </div>
+        <div class="field">
+          <label style="display:flex;justify-content:space-between;align-items:center">
+            <span data-i18n="lbl_lama_dev">LaMa 计算设备</span>
+            <span id="lamaDevHint" style="font-size:10px;color:var(--muted);font-weight:400">-</span>
+          </label>
+          <select id="cfgLamaDevice">
+            <option value="auto" data-i18n="opt_dev_auto">auto (自动优先显卡)</option>
+            <option value="cuda" data-i18n="opt_dev_cuda">cuda (加载到显存 GPU)</option>
+            <option value="cpu" data-i18n="opt_dev_cpu">cpu (仅内存 / CPU)</option>
+          </select>
+        </div>
         <div class="grid3">
           <div class="field"><label data-i18n="lbl_min_s">最小缩放</label><input type="number" id="cfgMinS" step="0.05" value="0.35" /></div>
           <div class="field"><label data-i18n="lbl_max_s">最大缩放</label><input type="number" id="cfgMaxS" step="0.05" value="2.50" /></div>
@@ -1474,6 +1517,7 @@ const I18N = {
     lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 output/_unmatched.txt",
     lbl_disc_crops: "保存裁块到 debug/", lbl_disc_center: "未命中时加扫中心", btn_disc_start: "开始 VLM 自动发现模板",
     sec_params: "匹配与修补参数", lbl_mode: "修补模式", lbl_cleanup: "修补后端",
+    lbl_lama_dev: "LaMa 计算设备", opt_dev_auto: "auto (自动优先显卡)", opt_dev_cuda: "cuda (加载到显存 GPU)", opt_dev_cpu: "cpu (仅内存 / CPU)",
     lbl_min_s: "最小缩放", lbl_max_s: "最大缩放", lbl_ang: "角度半宽",
     lbl_thr: "NCC 阈值", lbl_edge_thr: "边缘阈值", lbl_dilate: "掩膜膨胀",
     lbl_mask_thr: "掩膜阈值", lbl_close_k: "闭运算 (-1自动)",
@@ -1511,6 +1555,7 @@ const I18N = {
     lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan _unmatched.txt only",
     lbl_disc_crops: "Save crops to debug/", lbl_disc_center: "Scan center fallback", btn_disc_start: "Run VLM Auto-Discovery",
     sec_params: "Matching & Inpainting", lbl_mode: "Mode", lbl_cleanup: "Backend",
+    lbl_lama_dev: "LaMa Device", opt_dev_auto: "auto (prefer GPU)", opt_dev_cuda: "cuda (GPU VRAM)", opt_dev_cpu: "cpu (RAM / CPU only)",
     lbl_min_s: "Min scale", lbl_max_s: "Max scale", lbl_ang: "Angle ±°",
     lbl_thr: "NCC thresh", lbl_edge_thr: "Edge thresh", lbl_dilate: "Dilate",
     lbl_mask_thr: "Mask thresh", lbl_close_k: "Close (-1 auto)",
@@ -1556,6 +1601,7 @@ let mediaRev = 1;
 let fixLoaded = false;
 let lastStamps = [];
 let lastStatus = null;
+let lastRuntime = null;
 let pollTimer = null;
 
 function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
@@ -1568,6 +1614,7 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   if (lastStatus) applyStatus(lastStatus);
   else $("logBox").textContent = t("log_ready");
+  if (lastRuntime) renderRuntime(lastRuntime);
   renderStamps(lastStamps);
   renderGallery();
   if (fixLoaded) {
@@ -1577,7 +1624,7 @@ function applyLang() {
 
 const PERSIST_IDS = [
   "dirInput","dirOutput","dirDebug","dirStamps",
-  "cfgMode","cfgCleanup","cfgMinS","cfgMaxS","cfgAng","cfgThr","cfgEdgeThr","cfgDilate",
+  "cfgMode","cfgCleanup","cfgLamaDevice","cfgMinS","cfgMaxS","cfgAng","cfgThr","cfgEdgeThr","cfgDilate",
   "cfgMaskThr","cfgCloseK","cfgOverwrite","cfgCopyUM","cfgDebug","cfgMulti","cfgTexts",
   "cfgUseVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmPad",
   "cfgVlmThinkMode","cfgVlmThinkBudget","cfgVlmMaxTokens","cfgVlmTemp","cfgVlmMaxSide","cfgVlmTimeout","cfgVlmImgFmt","cfgVlmExtra",
@@ -1956,8 +2003,26 @@ function renderModal() {
   }
 }
 
+function renderRuntime(rt) {
+  if (rt) lastRuntime = rt;
+  const el = $("lamaDevHint");
+  if (!el || !lastRuntime) return;
+  const r = lastRuntime;
+  const parts = [];
+  if (r.cuda) parts.push(`${r.cuda_name || "CUDA"} (${r.vram_gb || "?"}GB)`);
+  else if (r.mps) parts.push("Apple MPS");
+  else parts.push("CPU");
+  if (r.lama_loaded && r.lama_device) {
+    parts.push((lang === "en" ? "loaded: " : "已加载: ") + r.lama_device);
+  } else {
+    parts.push(lang === "en" ? "idle" : "未加载");
+  }
+  el.textContent = parts.join(" · ");
+}
+
 function applyStatus(s) {
   lastStatus = s;
+  if (s.runtime) renderRuntime(s.runtime);
   const busy = !!(s.running || s.discover_running);
   $("stDone").textContent = `${s.done} / ${s.total}`;
   $("stOk").textContent = s.success;
@@ -2146,6 +2211,7 @@ $("btnStart").onclick = async () => {
     stamps_dir: $("dirStamps").value,
     mode: $("cfgMode").value,
     cleanup: $("cfgCleanup").value,
+    lama_device: $("cfgLamaDevice").value || "auto",
     min_scale: parseFloat($("cfgMinS").value),
     max_scale: parseFloat($("cfgMaxS").value),
     stamp_angle_search: parseFloat($("cfgAng").value),
@@ -2235,6 +2301,7 @@ window.addEventListener("message", (e) => {
   renderStamps(d.stamps);
   lastDiscoverSeq = d.status.discover_done_seq || 0;
   lastStampsSeq = d.status.stamps_updated_seq || 0;
+  if (d.runtime) renderRuntime(d.runtime);
   applyStatus(d.status);
   if (d.status.running || d.status.discover_running) pollTimer = setInterval(poll, 700);
 })();

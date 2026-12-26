@@ -1115,7 +1115,118 @@ def refine_and_unblend_patch(
     return True, restored, stroke_mask, best_a
 
 
-def _inpaint_single_bbox(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_box: List[object]) -> np.ndarray:
+def detect_lama_devices() -> Dict[str, object]:
+    """Probe available PyTorch compute devices without loading SimpleLama weights."""
+    info: Dict[str, object] = {
+        "torch": False,
+        "cuda": False,
+        "cuda_name": "",
+        "vram_gb": 0.0,
+        "mps": False,
+        "default": "cpu",
+    }
+    try:
+        import torch
+        info["torch"] = True
+        if torch.cuda.is_available():
+            info["cuda"] = True
+            info["cuda_name"] = str(torch.cuda.get_device_name(0))
+            props = torch.cuda.get_device_properties(0)
+            info["vram_gb"] = round(props.total_memory / (1024 ** 3), 1)
+            info["default"] = "cuda"
+        elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+            info["mps"] = True
+            info["default"] = "mps"
+    except Exception:
+        pass
+    return info
+
+
+def resolve_lama_device(pref: str = "auto") -> str:
+    """Resolve user preference (auto/cuda/cuda:N/mps/cpu) to a valid PyTorch device string."""
+    raw = str(pref or "auto").strip().lower()
+    if raw in ("", "auto"):
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return "cuda"
+            if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+                return "mps"
+        except Exception:
+            pass
+        return "cpu"
+    if raw == "cpu":
+        return "cpu"
+    if raw == "cuda" or raw.startswith("cuda:"):
+        try:
+            import torch
+            if not torch.cuda.is_available():
+                print(f"[Inpaint] CUDA requested ({raw}) but unavailable; falling back to cpu.")
+                return "cpu"
+            if ":" in raw:
+                idx = int(raw.split(":", 1)[1])
+                if idx < 0 or idx >= torch.cuda.device_count():
+                    print(f"[Inpaint] CUDA device index {idx} out of range; falling back to cuda:0.")
+                    return "cuda:0"
+                return f"cuda:{idx}"
+            return "cuda"
+        except Exception as e:
+            print(f"[Inpaint] CUDA check failed ({e}); falling back to cpu.")
+            return "cpu"
+    if raw == "mps":
+        try:
+            import torch
+            if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+                return "mps"
+        except Exception:
+            pass
+        print("[Inpaint] MPS requested but unavailable; falling back to cpu.")
+        return "cpu"
+    print(f"[Inpaint] Unknown LaMa device '{raw}'; falling back to auto.")
+    return resolve_lama_device("auto")
+
+
+def _same_torch_device(cur_dev: object, target_str: str) -> bool:
+    c = str(cur_dev or "").lower()
+    t = str(target_str or "").lower()
+    if c == t:
+        return True
+    return (c, t) in (("cuda", "cuda:0"), ("cuda:0", "cuda"))
+
+
+def ensure_lama_loaded(lama_box: List[object], device_pref: str = "auto") -> object:
+    """Load SimpleLama on the requested device, or move/reload cleanly if the device changed."""
+    import torch
+    target = resolve_lama_device(device_pref)
+    cur = lama_box[0]
+    if cur is not None:
+        if _same_torch_device(getattr(cur, "device", ""), target):
+            return cur
+        old_dev = str(getattr(cur, "device", "unknown"))
+        lama_box[0] = None
+        del cur
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        print(f"[Inpaint] Switching SimpleLama device: {old_dev} -> {target}")
+    from simple_lama_inpainting import SimpleLama
+    inst = SimpleLama(device=torch.device(target))
+    lama_box[0] = inst
+    extra = ""
+    if target.startswith("cuda") and torch.cuda.is_available():
+        idx = int(target.split(":", 1)[1]) if ":" in target else 0
+        extra = f" - {torch.cuda.get_device_name(idx)}"
+    print(f"[Inpaint] Loaded SimpleLama on {target}{extra} (reused across batch)")
+    return inst
+
+
+def _inpaint_single_bbox(
+    img_bgr: np.ndarray,
+    mask_u8: np.ndarray,
+    method: str,
+    lama_box: List[object],
+    lama_device: str = "auto",
+) -> np.ndarray:
     if int(np.count_nonzero(mask_u8)) == 0 or method == "none":
         return img_bgr
     H, W = img_bgr.shape[:2]
@@ -1154,10 +1265,7 @@ def _inpaint_single_bbox(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, 
     repaired_crop = None
     if method == "lama":
         try:
-            if lama_box[0] is None:
-                from simple_lama_inpainting import SimpleLama
-                lama_box[0] = SimpleLama()
-                print("[Inpaint] Loaded SimpleLama model (reused for entire batch)")
+            lama = ensure_lama_loaded(lama_box, lama_device)
             # Pad with BORDER_REPLICATE to a multiple of 8 to prevent dark borders and size drift
             pad_h = (8 - (work_img.shape[0] % 8)) % 8
             pad_w = (8 - (work_img.shape[1] % 8)) % 8
@@ -1168,7 +1276,7 @@ def _inpaint_single_bbox(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, 
                 img_in, mask_in = work_img, work_mask
             pil_i = Image.fromarray(cv2.cvtColor(img_in, cv2.COLOR_BGR2RGB))
             pil_m = Image.fromarray(mask_in).convert("L")
-            res_bgr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)
+            res_bgr = cv2.cvtColor(np.array(lama(pil_i, pil_m)), cv2.COLOR_RGB2BGR)
             repaired_crop = res_bgr[pt:pt + crop_h, pl:pl + crop_w]
         except Exception as e:
             print(f"[Info] LaMa unavailable ({e}); falling back to Telea.")
@@ -1184,7 +1292,13 @@ def _inpaint_single_bbox(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, 
     return out
 
 
-def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_box: List[object]) -> np.ndarray:
+def inpaint_region(
+    img_bgr: np.ndarray,
+    mask_u8: np.ndarray,
+    method: str,
+    lama_box: List[object],
+    lama_device: str = "auto",
+) -> np.ndarray:
     """Split far-apart mask clusters into independent local crops to avoid running LaMa on a giant 4K union box."""
     if int(np.count_nonzero(mask_u8)) == 0 or method == "none":
         return img_bgr
@@ -1231,11 +1345,11 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
                     cm = np.zeros_like(mask_u8)
                     cm[ty1:ty2, tx1:tx2] = sub
                     rem[ty1:ty2, tx1:tx2] = 0
-                    out = _inpaint_single_bbox(out, cm, method, lama_box)
+                    out = _inpaint_single_bbox(out, cm, method, lama_box, lama_device=lama_device)
                 if np.any(rem > 0):
-                    out = _inpaint_single_bbox(out, rem, method, lama_box)
+                    out = _inpaint_single_bbox(out, rem, method, lama_box, lama_device=lama_device)
                 return out
-    return _inpaint_single_bbox(img_bgr, mask_u8, method, lama_box)
+    return _inpaint_single_bbox(img_bgr, mask_u8, method, lama_box, lama_device=lama_device)
 
 
 # ---------------------------------------------------------------------------
@@ -2027,6 +2141,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=["inpaint", "auto"], default="inpaint",
                    help="inpaint=stroke inpainting (default, best with lama); auto=try verified alpha unblending first")
     p.add_argument("--cleanup", choices=["lama", "telea", "none"], default="lama", help="Inpainting backend (default: lama)")
+    p.add_argument("--lama-device", default="auto", help="LaMa compute device: auto / cuda / cuda:0 / mps / cpu (default: auto)")
     p.add_argument("--overwrite", action="store_true", help="Overwrite existing files in output/")
     p.add_argument("--copy-unmatched", action="store_true", help="Copy unmatched input images verbatim to output/")
     p.add_argument("--vlm-url", help="Optional OpenAI-compatible VLM endpoint URL (e.g. http://127.0.0.1:8080/v1/chat/completions)")
@@ -2195,7 +2310,7 @@ def main() -> int:
                             cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
                             cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
-                    out_u8 = inpaint_region(img.copy(), vlm_mask, args.cleanup, lama_box)
+                    out_u8 = inpaint_region(img.copy(), vlm_mask, args.cleanup, lama_box, lama_device=args.lama_device)
                     flagged = False
                     if args.vlm_verify:
                         for pb in padded_boxes:
@@ -2205,7 +2320,7 @@ def main() -> int:
                                 for rb in res_boxes:
                                     # Retry also uses stroke-level masks to avoid over-blurring
                                     rmask = cv2.bitwise_or(rmask, build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
-                                out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box)
+                                out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box, lama_device=args.lama_device)
                                 vlm_retry_cnt += 1
                                 still_ok, _ = vlm_verify_patch(out_u8, pb, args.vlm_url, args.vlm_model, args.vlm_timeout, vlm_opts=vlm_opts)
                                 if not still_ok:
@@ -2342,7 +2457,7 @@ def main() -> int:
 
         out_u8 = np.clip(out, 0, 255).astype(np.uint8)
         if int(np.count_nonzero(repair_mask)) > 0:
-            out_u8 = inpaint_region(out_u8, repair_mask, args.cleanup, lama_box)
+            out_u8 = inpaint_region(out_u8, repair_mask, args.cleanup, lama_box, lama_device=args.lama_device)
 
         flagged = False
         if args.vlm_url and args.vlm_verify and all_hits:
@@ -2353,7 +2468,7 @@ def main() -> int:
                     rmask = np.zeros(gray.shape, dtype=np.uint8)
                     for rx1, ry1, rx2, ry2 in res_boxes:
                         cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
-                    out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box)
+                    out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box, lama_device=args.lama_device)
                     vlm_retry_cnt += 1
                     still_ok, _ = vlm_verify_patch(out_u8, hb, args.vlm_url, args.vlm_model, args.vlm_timeout)
                     if not still_ok:

@@ -126,6 +126,7 @@ Key flags:
 | `-t "TextA,TextB"` | Font-rendered fallback when no stamp template exists |
 | `--mode inpaint \| auto` | `inpaint` (default, safest with LaMa) or `auto` (alpha unblend first) |
 | `--cleanup lama \| telea \| none` | Inpainting backend |
+| `--lama-device auto\|cuda\|cpu` | Local LaMa compute device (`auto` prefers GPU VRAM; also configurable in Web UI & `.workbench_config.json`) |
 | `--vlm-url` / `--vlm-model` | OpenAI-compatible VLM endpoint and model name |
 | `--vlm-think-mode auto\|off\|on` | Toggle `chat_template_kwargs.enable_thinking` |
 | `--vlm-think-budget -1\|0\|N` | Set `reasoning_budget` (`-1` omit, `0` disable, `>0` token cap) |
