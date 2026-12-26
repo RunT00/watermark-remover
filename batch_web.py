@@ -406,6 +406,84 @@ class BatchManager:
         self._append_log(self._tr(f"已删除模板: {fn}", f"Deleted template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
+    def restore_original(self, input_rel: str, output_rel: str = "") -> Dict[str, object]:
+        """Replace a processed output file with a verbatim copy of its matching original in input/."""
+        in_rel = str(input_rel or "").replace("\\", "/").lstrip("/")
+        out_rel_in = str(output_rel or "").replace("\\", "/").lstrip("/")
+        if not in_rel:
+            raise ValueError("Missing input_rel")
+        with self.lock:
+            in_dir = self.last_dirs["input"].resolve()
+            out_dir = self.last_dirs["output"].resolve()
+        src = (in_dir / in_rel).resolve()
+        if not rwb.is_inside_dir(src, in_dir) or not src.is_file():
+            raise FileNotFoundError(f"Original image not found in input/: {in_rel}")
+
+        rel_path = src.relative_to(in_dir)
+        copy_rel = str(rel_path).replace("\\", "/")
+        same_dir_mode = (out_dir == in_dir)
+
+        old_out: Optional[Path] = None
+        if out_rel_in:
+            cand = (out_dir / out_rel_in).resolve()
+            if rwb.is_inside_dir(cand, out_dir):
+                old_out = cand
+
+        if same_dir_mode:
+            if old_out is not None and old_out.exists() and old_out != src:
+                old_out.unlink()
+        else:
+            copy_path = (out_dir / rel_path).resolve()
+            if not rwb.is_inside_dir(copy_path, out_dir):
+                raise ValueError("Invalid destination path")
+            copy_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, copy_path)
+            if old_out is not None and old_out.exists() and old_out != src and old_out != copy_path:
+                old_out.unlink()
+
+        updated_item: Optional[Dict[str, object]] = None
+        with self.lock:
+            self._thumb_cache.clear()
+            self.media_rev += 1
+            for it in self.results:
+                if it.get("input_rel") == in_rel:
+                    old_status = str(it.get("status", ""))
+                    old_label = str(it.get("label", ""))
+                    if old_status == "ok":
+                        self.success = max(0, self.success - 1)
+                    elif old_status == "vlm":
+                        self.success = max(0, self.success - 1)
+                        self.vlm_fallback = max(0, self.vlm_fallback - 1)
+                    elif old_status == "review":
+                        self.success = max(0, self.success - 1)
+                        self.review = max(0, self.review - 1)
+                        if old_label == "VLM":
+                            self.vlm_fallback = max(0, self.vlm_fallback - 1)
+                    elif old_status == "skipped":
+                        self.skipped = max(0, self.skipped - 1)
+                    if old_status != "unmatched":
+                        self.unmatched += 1
+                    it["status"] = "unmatched"
+                    it["label"] = "Restored"
+                    it["info"] = "restored original · copied"
+                    it["output_rel"] = copy_rel
+                    updated_item = dict(it)
+                    break
+            rev = self.media_rev
+
+        self._append_log(self._tr(
+            f"[恢复原图] {in_rel} -> output/{copy_rel}",
+            f"[Restored original] {in_rel} -> output/{copy_rel}",
+        ))
+        return {
+            "ok": True,
+            "input_rel": in_rel,
+            "output_rel": copy_rel,
+            "media_rev": rev,
+            "item": updated_item,
+            "status": self.get_status(),
+        }
+
     def probe_vlm(self, url: str, model: str, vlm_opts: Optional[Dict[str, object]] = None) -> Dict[str, object]:
         url = url.strip()
         model = model.strip() or "basalt-model"
@@ -1489,6 +1567,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <b id="mTitle">-</b>
     <span class="pill" id="mInfo">-</span>
     <div class="spacer"></div>
+    <button class="btn sm danger" id="mRestore" data-i18n="btn_restore">恢复原图</button>
     <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix">送去补刀 →</button>
     <button class="btn sm active" data-view="compare" data-i18n="view_cmp">分屏对比</button>
     <button class="btn sm" data-view="output" data-i18n="view_out">成品</button>
@@ -1537,14 +1616,14 @@ const I18N = {
     gal_tip: "点击卡片对比原图 / 成品 / 调试框",
     gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
     stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
-    btn_send_fix: "送去补刀 →", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
+    btn_send_fix: "送去补刀 →", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
     state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
     prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
     log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
     cmp_orig: "原图", cmp_out: "成品", pending_unit: "张待处理", skip_lbl: "跳过",
     no_dbg: "此图片没有调试框图（未开启 --debug 或跳过）",
     mode_sparse_core: "稀疏核心", mode_convex_hull: "实心凸包", mode_standard: "常规", mode_error: "读取失败",
-    lbl_badge_skip: "跳过", lbl_badge_um: "未匹配",
+    lbl_badge_skip: "跳过", lbl_badge_um: "未匹配", lbl_badge_restored: "已恢复",
   },
   en: {
     nav_batch: "Batch", nav_fix: "Fix Tool",
@@ -1575,14 +1654,14 @@ const I18N = {
     gal_tip: "Click any card to compare before / after / debug",
     gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
     stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
-    btn_send_fix: "Open in Fix Tool →", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
+    btn_send_fix: "Open in Fix Tool →", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
     state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
     prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
     log_ready: "Ready. Adjust settings on the left and click Start Batch.",
     cmp_orig: "Original", cmp_out: "Output", pending_unit: "images", skip_lbl: "Skipped",
     no_dbg: "No debug image for this item (--debug disabled or skipped)",
     mode_sparse_core: "Sparse Core", mode_convex_hull: "Convex Hull", mode_standard: "Standard", mode_error: "Read Error",
-    lbl_badge_skip: "Skip", lbl_badge_um: "Unmatched",
+    lbl_badge_skip: "Skip", lbl_badge_um: "Unmatched", lbl_badge_restored: "Restored",
   },
 };
 
@@ -1763,7 +1842,9 @@ async function doRefresh(openRel = "") {
 
 function localizeBadge(item) {
   if (item.status === "skipped") return t("lbl_badge_skip");
-  if (item.status === "unmatched") return t("lbl_badge_um");
+  if (item.status === "unmatched") {
+    return item.label === "Restored" ? t("lbl_badge_restored") : t("lbl_badge_um");
+  }
   return item.label;
 }
 function localizeInfo(info) {
@@ -1771,6 +1852,7 @@ function localizeInfo(info) {
   if (lang === "en") return s;
   return s
     .replace(/exists in output\//g, "output 中已存在")
+    .replace(/restored original/g, "已恢复原图")
     .replace(/(\d+)\s+boxes\b/g, "$1 框")
     .replace(/\bhits\s+(\d+)/g, "命中 $1")
     .replace(/grid\+/g, "晶格+")
@@ -1893,6 +1975,12 @@ function renderModal() {
   if (!item) return;
   $("mTitle").textContent = `[${modalIdx + 1}/${filteredResults.length}] ${item.name}`;
   $("mInfo").textContent = `${localizeBadge(item)} · ${localizeInfo(item.info)}`;
+  const mr = $("mRestore");
+  if (mr) {
+    const canRestore = !!(item.input_rel && !(item.status === "unmatched" && item.label === "Restored"));
+    mr.disabled = !canRestore;
+    mr.textContent = (item.status === "unmatched" && item.label === "Restored") ? t("btn_restored") : t("btn_restore");
+  }
   document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === modalView));
   $("mPrev").disabled = modalIdx <= 0;
   $("mNext").disabled = modalIdx >= filteredResults.length - 1;
@@ -2304,6 +2392,47 @@ $("btnRefresh").onclick = () => doRefresh();
 document.querySelectorAll(".nav-tab").forEach((b) => {
   b.onclick = () => switchMainTab(b.dataset.mainTab);
 });
+$("mRestore").onclick = async () => {
+  const item = filteredResults[modalIdx];
+  if (!item || !item.input_rel) return;
+  const oldOut = item.output_rel || "(none)";
+  const msg = lang === "en"
+    ? `Restore original for "${item.name}"?\n\nThis will replace output/${oldOut} with a verbatim copy of input/${item.input_rel}.`
+    : `确定将 output 中的「${item.name}」恢复为原图吗？\n\n这会删除处理后的文件（output/${oldOut}），并原样复制原图（input/${item.input_rel}）。`;
+  if (!confirm(msg)) return;
+  const mr = $("mRestore");
+  mr.disabled = true;
+  try {
+    const r = await apiPost("/api/restore", { input_rel: item.input_rel, output_rel: item.output_rel || "" });
+    if (!r.ok) {
+      toast((lang === "en" ? "Restore failed: " : "恢复失败：") + (r.error || "error"), 3600);
+      mr.disabled = false;
+      return;
+    }
+    mediaRev = r.media_rev || (mediaRev + 1);
+    if (r.status) {
+      allResults = r.status.results || allResults;
+      lastResCount = allResults.length;
+      applyStatus(r.status);
+    } else if (r.item) {
+      const gi = allResults.findIndex((x) => x.input_rel === item.input_rel);
+      if (gi >= 0) allResults[gi] = r.item;
+    }
+    renderGallery();
+    if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: "" }, "*");
+    toast(lang === "en" ? `Restored original: ${item.name}` : `已恢复原图：${item.name}`);
+    if (filteredResults.length === 0) {
+      closeModal();
+    } else {
+      const nextIdx = filteredResults.findIndex((x) => x.input_rel === item.input_rel);
+      modalIdx = nextIdx >= 0 ? nextIdx : Math.min(modalIdx, filteredResults.length - 1);
+      renderModal();
+    }
+  } catch (e) {
+    toast(e.message, 3600);
+    mr.disabled = false;
+  }
+};
 $("mSendFix").onclick = async () => {
   const item = filteredResults[modalIdx];
   if (!item) return;
@@ -2465,6 +2594,11 @@ def make_handler(mgr: BatchManager):
                     self._send_json(HTTPStatus.OK, mgr.save_prefs(body))
                 elif path == "/api/stop":
                     self._send_json(HTTPStatus.OK, mgr.stop_job())
+                elif path == "/api/restore":
+                    self._send_json(HTTPStatus.OK, mgr.restore_original(
+                        str(body.get("input_rel", "")),
+                        str(body.get("output_rel", "")),
+                    ))
                 elif path == "/api/vlm/probe":
                     self._send_json(HTTPStatus.OK, mgr.probe_vlm(
                         str(body.get("url", "")),

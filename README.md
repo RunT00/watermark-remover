@@ -80,7 +80,7 @@ Open `http://127.0.0.1:8766/` to:
 - Click **↻ Refresh** anytime to rescan `input/`, `output/`, and `stamps/` with cache-busting;
 - Click **🤖 Discover** inside the Templates card to bootstrap new transparent stamps via VLM;
 - Expand **⚙ Model Opts** inside the VLM card to tune `Think Mode`, `Think Budget`, `Max Tokens`, `Temperature`, `Full-img max side`, `Timeout`, or merge custom JSON fields into the API payload;
-- Open any result card to drag the split-screen slider or click **Open in Fix Tool →** for manual touch-ups.
+- Open any result card to drag the split-screen slider, click **Restore Original** (with confirmation) to replace a false-positive output with the verbatim file from `input/`, or click **Open in Fix Tool →** for manual touch-ups.
 
 ### 2. Prepare Watermark Templates (Three Ways)
 
