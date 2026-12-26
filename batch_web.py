@@ -1,0 +1,2312 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+多文案半透明水印批量去除网页工作台 (batch_web.py v1.0)
+
+基于纯 Python 标准库（http.server）+ 单文件 HTML5 界面的零依赖本地网页操作台，
+直接复用 remove_watermark_batch.py 的全部核心算法（稀疏主体匹配、刚性晶格补全、
+贴边窄带扫描、512×512 局部 LaMa、实心角标凸包掩膜、Basalt VLM 兜底定位与验收复修）。
+
+核心特性：
+  1. 可视化模板管理：直接预览 stamps/ 模板缩略图、有效像素占比与自动策略（稀疏核心/实心凸包/常规），
+     支持网页上传新模板或删除旧模板；
+  2. 全参数可视化配置：一键开关 LaMa/Telea、缩放/角度范围、掩膜参数、--multi-stamp、
+     --copy-unmatched、--overwrite、--debug 以及 Basalt VLM 兜底 + 修补后自动验收；
+  3. Basalt VLM 一键测连：内置本地 OpenAI 兼容接口连通性探测与延迟显示；
+  4. 实时进度、统计与滚动日志：支持随时「停止」（安全结束当前张后停止）；
+  5. 交互式结果画廊：按「全部 / 成功 / VLM兜底 / 未匹配 / 待复核」筛选，
+     点击任意图片打开弹窗进行「原图 / 成品 / 调试框图」切换与可拖拽分屏对比（支持 ←/→ 翻页）；
+  6. 一键拉起 fix_missed_gui.py 浏览器补刀工作台；
+  7. 安全本地化：仅监听 127.0.0.1，所有 POST 接口校验随机 X-Token 防跨站调用。
+
+启动命令：
+  python batch_web.py
+  python batch_web.py --port 8766 --no-browser
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+import auto_discover_stamps as ads
+import fix_missed_gui as fg
+import remove_watermark_batch as rwb
+
+
+def _safe_filename(name: str) -> str:
+    base = Path(name).name
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base).strip()
+    return base or "stamp.png"
+
+
+def _encode_png(img: np.ndarray) -> bytes:
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        raise RuntimeError("PNG encode failed")
+    return buf.tobytes()
+
+
+def _make_thumb_jpg(path: Path, max_side: int = 260) -> bytes:
+    im = rwb.imread_unicode(path)
+    if im is None:
+        return b""
+    h, w = im.shape[:2]
+    s = min(1.0, float(max_side) / max(w, h, 1))
+    if s < 1.0:
+        im = cv2.resize(im, (max(1, int(round(w * s))), max(1, int(round(h * s)))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return buf.tobytes() if ok else b""
+
+
+class BatchManager:
+    def __init__(self, base_dir: Path):
+        self.base_dir = base_dir.resolve()
+        self.token = secrets.token_hex(16)
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.worker: Optional[threading.Thread] = None
+
+        self.running = False
+        self.discover_running = False
+        self.discover_done_seq = 0
+        self.stamps_updated_seq = 0
+        self.discover_summary: Optional[Dict[str, object]] = None
+        self.total = 0
+        self.done = 0
+        self.skipped = 0
+        self.success = 0
+        self.vlm_fallback = 0
+        self.vlm_retry = 0
+        self.unmatched = 0
+        self.review = 0
+        self.started_at = 0.0
+        self.finished_at = 0.0
+        self.current_file = ""
+        self.matched_stats: Dict[str, int] = {}
+        self.logs: List[str] = []
+        self.results: List[Dict[str, object]] = []
+        self.last_dirs: Dict[str, Path] = {
+            "input": self.base_dir / "input",
+            "stamps": self.base_dir / "stamps",
+            "output": self.base_dir / "output",
+            "debug": self.base_dir / "debug",
+        }
+        self._thumb_cache: Dict[str, Tuple[float, bytes]] = {}
+        self._stamp_thumb_cache: Dict[str, Tuple[float, str]] = {}
+        self.lama_box: List[object] = [None]
+        self.fix_wb: Optional[fg.WorkbenchState] = None
+        self.media_rev = 1
+        self.config_path = self.base_dir / ".workbench_config.json"
+
+    def load_prefs(self) -> Dict[str, object]:
+        if not self.config_path.is_file():
+            return {}
+        try:
+            data = json.loads(self.config_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_prefs(self, prefs: Dict[str, object]) -> Dict[str, object]:
+        if not isinstance(prefs, dict):
+            return {"ok": False, "error": "Invalid prefs payload"}
+        clean: Dict[str, object] = {}
+        with self.lock:
+            existing = self.load_prefs()
+            clean.update(existing)
+            for k, v in prefs.items():
+                if isinstance(k, str) and (isinstance(v, (str, int, float, bool)) or v is None):
+                    clean[k] = v
+            self.config_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True}
+
+    def _build_fix_args(self) -> argparse.Namespace:
+        return argparse.Namespace(
+            cleanup="lama",
+            scale=1.0,
+            angle=0.0,
+            dilate=3,
+            no_close=False,
+            margin=120,
+            snap_radius=12,
+            no_snap=False,
+            queue=False,
+        )
+
+    def _load_fix_assets(self) -> Tuple[List[Path], List[fg.StampTemplate], Path, Path]:
+        out_dir = self.last_dirs["output"]
+        st_dir = self.last_dirs["stamps"]
+        images = fg.collect_images(out_dir) if out_dir.exists() else []
+        stamps: List[fg.StampTemplate] = []
+        if st_dir.is_dir():
+            for p in sorted(st_dir.iterdir()):
+                if p.is_file() and p.suffix.lower() in fg.IMAGE_EXTS:
+                    try:
+                        stamps.append(fg.load_stamp_template(p))
+                    except Exception:
+                        pass
+        return images, stamps, out_dir, st_dir
+
+    def ensure_fix_wb(self, reload: bool = False, preferred_name: Optional[str] = None) -> fg.WorkbenchState:
+        with self.lock:
+            if self.fix_wb is None:
+                images, stamps, out_dir, st_dir = self._load_fix_assets()
+                self.fix_wb = fg.WorkbenchState(
+                    images=images,
+                    stamps=stamps,
+                    args=self._build_fix_args(),
+                    save_copy=False,
+                    out_override=None,
+                    base_input_dir=out_dir if out_dir.is_dir() else None,
+                    shared_lama_box=self.lama_box,
+                    stamps_dir=st_dir,
+                )
+                return self.fix_wb
+            wb = self.fix_wb
+        if reload:
+            images, stamps, out_dir, _ = self._load_fix_assets()
+            wb.reload_files(images, stamps, base_input_dir=out_dir if out_dir.is_dir() else None, preferred_name=preferred_name)
+        return wb
+
+    def refresh_workspace(self, cfg: Optional[Dict[str, object]] = None) -> Dict[str, object]:
+        with self.lock:
+            if cfg:
+                for key, ck in (("input_dir", "input"), ("stamps_dir", "stamps"), ("output_dir", "output"), ("debug_dir", "debug")):
+                    raw = cfg.get(key)
+                    if raw:
+                        self.last_dirs[ck] = self._resolve_dir(str(raw), ck)
+            self._thumb_cache.clear()
+            self._stamp_thumb_cache.clear()
+            self.media_rev += 1
+            dirs = {k: str(v) for k, v in self.last_dirs.items()}
+            in_dir = self.last_dirs["input"]
+            st_dir = self.last_dirs["stamps"]
+            out_dir = self.last_dirs["output"]
+            dbg_dir = self.last_dirs["debug"]
+            rev = self.media_rev
+            has_fix = self.fix_wb is not None
+
+        in_count = len(rwb.collect_images(in_dir, [st_dir, dbg_dir, out_dir])) if in_dir.is_dir() else 0
+        out_count = len(fg.collect_images(out_dir)) if out_dir.is_dir() else 0
+        stamps = self.list_stamps_info(st_dir)
+        if has_fix:
+            self.ensure_fix_wb(reload=True)
+        return {
+            "ok": True,
+            "dirs": dirs,
+            "input_count": in_count,
+            "output_count": out_count,
+            "media_rev": rev,
+            "stamps": stamps,
+            "fix_loaded": has_fix,
+        }
+
+    def bump_media_rev(self) -> int:
+        with self.lock:
+            self._thumb_cache.clear()
+            self.media_rev += 1
+            return self.media_rev
+
+    def _resolve_dir(self, raw: str, fallback_key: str) -> Path:
+        s = rwb.clean_path_str(raw or "")
+        if not s:
+            return self.last_dirs[fallback_key]
+        p = Path(s)
+        return p.resolve() if p.is_absolute() else (self.base_dir / p).resolve()
+
+    def _append_log(self, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
+        print(line, flush=True)
+        with self.lock:
+            self.logs.append(line)
+            if len(self.logs) > 600:
+                self.logs = self.logs[-600:]
+
+    def list_stamps_info(self, stamps_dir: Optional[Path] = None) -> List[Dict[str, object]]:
+        sdir = stamps_dir or self.last_dirs["stamps"]
+        items: List[Dict[str, object]] = []
+        if not sdir.is_dir():
+            return items
+        for p in sorted(sdir.iterdir()):
+            if not p.is_file() or p.suffix.lower() not in rwb.IMAGE_EXTS:
+                continue
+            try:
+                mtime = p.stat().st_mtime
+                ck = str(p.resolve())
+                st = rwb.load_stamp_template(p)
+                if ck not in self._stamp_thumb_cache or self._stamp_thumb_cache[ck][0] != mtime:
+                    m = st.mask
+                    h, w = m.shape
+                    sc = min(1.0, 120.0 / max(w, h, 1))
+                    nw, nh = max(1, int(round(w * sc))), max(1, int(round(h * sc)))
+                    rs = cv2.resize(m, (nw, nh), interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_LINEAR)
+                    rgba = np.full((nh, nw, 4), 255, dtype=np.uint8)
+                    rgba[:, :, 3] = np.round(np.clip(rs, 0.0, 1.0) * 255.0).astype(np.uint8)
+                    b64 = "data:image/png;base64," + base64.b64encode(_encode_png(rgba)).decode("ascii")
+                    self._stamp_thumb_cache[ck] = (mtime, b64)
+                if st.core_bbox is not None:
+                    mode_tag = "稀疏核心匹配"
+                elif st.fill_ratio >= 0.14:
+                    mode_tag = "实心凸包掩膜"
+                else:
+                    mode_tag = "常规模板"
+                items.append({
+                    "file": p.name,
+                    "name": st.name,
+                    "w": int(st.mask.shape[1]),
+                    "h": int(st.mask.shape[0]),
+                    "fill": round(st.fill_ratio, 4),
+                    "mode_tag": mode_tag,
+                    "desc": st.desc,
+                    "thumb": self._stamp_thumb_cache[ck][1],
+                })
+            except Exception as e:
+                items.append({
+                    "file": p.name,
+                    "name": p.stem,
+                    "w": 0,
+                    "h": 0,
+                    "fill": 0.0,
+                    "mode_tag": "读取失败",
+                    "desc": str(e),
+                    "thumb": "",
+                })
+        return items
+
+    def get_init(self) -> Dict[str, object]:
+        with self.lock:
+            dirs = {k: str(v) for k, v in self.last_dirs.items()}
+            in_dir = self.last_dirs["input"]
+            st_dir = self.last_dirs["stamps"]
+        in_count = len(rwb.collect_images(in_dir, [self.last_dirs["stamps"], self.last_dirs["debug"], self.last_dirs["output"]])) if in_dir.is_dir() else 0
+        return {
+            "token": self.token,
+            "dirs": dirs,
+            "input_count": in_count,
+            "output_count": len(fg.collect_images(self.last_dirs["output"])) if self.last_dirs["output"].is_dir() else 0,
+            "media_rev": self.media_rev,
+            "stamps": self.list_stamps_info(st_dir),
+            "prefs": self.load_prefs(),
+            "status": self.get_status(),
+        }
+
+    def get_status(self) -> Dict[str, object]:
+        with self.lock:
+            elapsed = 0.0
+            if self.started_at > 0:
+                end_t = time.time() if self.running else (self.finished_at or time.time())
+                elapsed = max(0.0, end_t - self.started_at)
+            eta = 0.0
+            processed = self.done - self.skipped
+            if self.running and self.done > 0 and self.total > self.done:
+                eta = (elapsed / self.done) * (self.total - self.done)
+            return {
+                "running": self.running,
+                "discover_running": self.discover_running,
+                "discover_done_seq": self.discover_done_seq,
+                "stamps_updated_seq": self.stamps_updated_seq,
+                "discover_summary": self.discover_summary,
+                "total": self.total,
+                "done": self.done,
+                "skipped": self.skipped,
+                "processed": max(0, processed),
+                "success": self.success,
+                "vlm_fallback": self.vlm_fallback,
+                "vlm_retry": self.vlm_retry,
+                "unmatched": self.unmatched,
+                "review": self.review,
+                "elapsed": round(elapsed, 1),
+                "eta": round(eta, 1),
+                "current_file": self.current_file,
+                "matched_stats": dict(self.matched_stats),
+                "logs": list(self.logs[-160:]),
+                "results": list(self.results),
+            }
+
+    def upload_stamp(self, filename: str, data_b64: str) -> Dict[str, object]:
+        if "," in data_b64:
+            data_b64 = data_b64.split(",", 1)[1]
+        raw = base64.b64decode(data_b64)
+        fn = _safe_filename(filename)
+        if Path(fn).suffix.lower() not in rwb.IMAGE_EXTS:
+            raise ValueError("仅支持图片格式 (.png/.jpg/.webp/.bmp/.tif)")
+        sdir = self.last_dirs["stamps"]
+        sdir.mkdir(parents=True, exist_ok=True)
+        out_p = sdir / fn
+        out_p.write_bytes(raw)
+        self._stamp_thumb_cache.pop(str(out_p.resolve()), None)
+        self._append_log(f"已上传模板: {fn}")
+        return {"ok": True, "stamps": self.list_stamps_info(sdir)}
+
+    def delete_stamp(self, filename: str) -> Dict[str, object]:
+        fn = _safe_filename(filename)
+        sdir = self.last_dirs["stamps"]
+        p = (sdir / fn).resolve()
+        if not rwb.is_inside_dir(p, sdir) or not p.is_file():
+            raise FileNotFoundError(f"找不到模板: {fn}")
+        p.unlink()
+        self._stamp_thumb_cache.pop(str(p), None)
+        self._append_log(f"已删除模板: {fn}")
+        return {"ok": True, "stamps": self.list_stamps_info(sdir)}
+
+    def probe_vlm(self, url: str, model: str, vlm_opts: Optional[Dict[str, object]] = None) -> Dict[str, object]:
+        url = url.strip()
+        model = model.strip() or "basalt-model"
+        opts = vlm_opts or {}
+        raw_tb = opts.get("think_budget", None)
+        eff_tb: Optional[int] = None
+        if raw_tb not in (None, "", -1, "-1"):
+            try:
+                eff_tb = int(raw_tb)
+            except (TypeError, ValueError):
+                eff_tb = None
+        payload = rwb.build_vlm_payload(
+            model=model,
+            messages=[{"role": "user", "content": "Reply with OK"}],
+            max_tokens=max(16, int(opts.get("max_tokens", 64) or 64)),
+            temperature=float(opts.get("temperature", 0.0) or 0.0),
+            think_mode=str(opts.get("think_mode", "auto") or "auto"),
+            think_budget=eff_tb,
+            extra_json=opts.get("extra_json", None),
+        )
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            dt = (time.perf_counter() - t0) * 1000.0
+            msg = data["choices"][0]["message"]
+            reply = str(msg.get("content") or msg.get("reasoning_content") or "").strip()
+            return {"ok": True, "ms": round(dt), "reply": reply[:80]}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def _safe_media_path(self, kind: str, rel: str) -> Optional[Path]:
+        if kind not in {"input", "output", "debug", "stamps"}:
+            return None
+        base = self.last_dirs[kind]
+        p = (base / rel).resolve()
+        if not rwb.is_inside_dir(p, base) or not p.is_file():
+            return None
+        return p
+
+    def get_media(self, kind: str, rel: str, thumb: bool = False) -> Tuple[bytes, str]:
+        p = self._safe_media_path(kind, rel)
+        if p is None:
+            return b"", "text/plain"
+        if thumb:
+            mtime = p.stat().st_mtime
+            ck = f"{p}|{mtime}"
+            if ck not in self._thumb_cache:
+                if len(self._thumb_cache) > 500:
+                    self._thumb_cache.clear()
+                self._thumb_cache[ck] = (mtime, _make_thumb_jpg(p, max_side=260))
+            return self._thumb_cache[ck][1], "image/jpeg"
+        ext = p.suffix.lower()
+        if ext in {".jpg", ".jpeg"}:
+            return p.read_bytes(), "image/jpeg"
+        if ext == ".png":
+            return p.read_bytes(), "image/png"
+        if ext == ".webp":
+            return p.read_bytes(), "image/webp"
+        im = rwb.imread_unicode(p)
+        if im is None:
+            return b"", "text/plain"
+        return _encode_png(im), "image/png"
+
+    def launch_fix_gui(self) -> Dict[str, object]:
+        gui_script = self.base_dir / "fix_missed_gui.py"
+        if not gui_script.exists():
+            return {"ok": False, "error": "找不到 fix_missed_gui.py"}
+        out_dir = self.last_dirs["output"]
+        st_dir = self.last_dirs["stamps"]
+        cmd = [sys.executable, str(gui_script), str(out_dir), "--stamps-dir", str(st_dir)]
+        subprocess.Popen(cmd, cwd=str(self.base_dir))
+        self._append_log("已启动浏览器补刀工作台 fix_missed_gui.py")
+        return {"ok": True}
+
+    def stop_job(self) -> Dict[str, object]:
+        if not self.running and not self.discover_running:
+            return {"ok": True, "running": False, "discover_running": False}
+        self.stop_event.set()
+        self._append_log("收到停止请求，将在当前图片处理完毕后停止...")
+        return {"ok": True, "running": self.running, "discover_running": self.discover_running}
+
+    def start_discover(self, cfg: Dict[str, object]) -> Dict[str, object]:
+        with self.lock:
+            if self.running or self.discover_running:
+                return {"ok": False, "error": "当前已有任务正在运行中，请等待完成或先停止"}
+            in_dir = self._resolve_dir(str(cfg.get("input_dir", "")), "input")
+            st_dir = self._resolve_dir(str(cfg.get("stamps_dir", "")), "stamps")
+            out_dir = self._resolve_dir(str(cfg.get("output_dir", "")), "output")
+            dbg_dir = self._resolve_dir(str(cfg.get("debug_dir", "")), "debug")
+            self.last_dirs = {"input": in_dir, "stamps": st_dir, "output": out_dir, "debug": dbg_dir}
+
+            self.stop_event.clear()
+            self.discover_running = True
+            self.discover_summary = None
+            self.started_at = time.time()
+            self.finished_at = 0.0
+            self.current_file = "VLM 自动发现模板中..."
+            self.logs = []
+
+        self.worker = threading.Thread(
+            target=self._run_discover_worker,
+            args=(cfg, in_dir, st_dir, out_dir, dbg_dir),
+            daemon=True,
+        )
+        self.worker.start()
+        return {"ok": True}
+
+    def _run_discover_worker(
+        self,
+        cfg: Dict[str, object],
+        in_dir: Path,
+        st_dir: Path,
+        out_dir: Path,
+        dbg_dir: Path,
+    ) -> None:
+        summary: Optional[Dict[str, object]] = None
+        try:
+            vlm_url = str(cfg.get("vlm_url", "") or "").strip() or "http://127.0.0.1:8080/v1/chat/completions"
+            vlm_model = str(cfg.get("vlm_model", "basalt-model") or "basalt-model").strip()
+            sample = max(0, int(cfg.get("sample", 24)))
+            min_images = max(1, int(cfg.get("min_images", 2)))
+            save_singles = bool(min_images <= 1)
+            use_unmatched = bool(cfg.get("use_unmatched", False))
+            save_crops = bool(cfg.get("save_crops", False))
+            scan_center = bool(cfg.get("scan_center", False))
+            vlm_timeout = float(cfg.get("vlm_timeout", 60.0))
+            vlm_opts = {
+                "max_tokens": int(cfg.get("vlm_max_tokens", 1024) or 1024),
+                "temperature": float(cfg.get("vlm_temperature", 0.0) or 0.0),
+                "think_mode": str(cfg.get("vlm_think_mode", "auto") or "auto"),
+                "think_budget": int(cfg.get("vlm_think_budget", -1)),
+                "extra_json": str(cfg.get("vlm_extra_json", "") or ""),
+                "img_format": str(cfg.get("vlm_img_format", "jpg") or "jpg"),
+                "img_quality": int(cfg.get("vlm_img_quality", 90) or 90),
+            }
+
+            um_file = (out_dir / "_unmatched.txt") if use_unmatched else None
+            if use_unmatched and (um_file is None or not um_file.exists()):
+                self._append_log(f"[自动发现] 找不到未匹配清单: {um_file}，请先跑一次批处理或取消勾选。")
+                summary = {"ok": False, "error": "未找到 _unmatched.txt"}
+                return
+            crops_dir = (dbg_dir / "_auto_discover") if save_crops else None
+
+            summary = ads.discover_stamps(
+                in_dir=in_dir,
+                stamps_dir=st_dir,
+                vlm_url=vlm_url,
+                vlm_model=vlm_model,
+                sample=sample,
+                unmatched_file=um_file,
+                min_images=min_images,
+                save_singles=save_singles,
+                scan_edges=True,
+                scan_center=scan_center,
+                save_crops_dir=crops_dir,
+                timeout=vlm_timeout,
+                vlm_opts=vlm_opts,
+                log_cb=self._append_log,
+                stop_check=self.stop_event.is_set,
+            )
+        except Exception as e:
+            self._append_log(f"[自动发现错误] {e}")
+            summary = {"ok": False, "error": str(e)}
+        finally:
+            with self.lock:
+                self.discover_running = False
+                self.discover_summary = summary
+                self.discover_done_seq += 1
+                self.current_file = ""
+                self.finished_at = time.time()
+
+    def start_job(self, cfg: Dict[str, object]) -> Dict[str, object]:
+        with self.lock:
+            if self.running or self.discover_running:
+                return {"ok": False, "error": "已有任务正在运行中"}
+            in_dir = self._resolve_dir(str(cfg.get("input_dir", "")), "input")
+            st_dir = self._resolve_dir(str(cfg.get("stamps_dir", "")), "stamps")
+            out_dir = self._resolve_dir(str(cfg.get("output_dir", "")), "output")
+            dbg_dir = self._resolve_dir(str(cfg.get("debug_dir", "")), "debug")
+            self.last_dirs = {"input": in_dir, "stamps": st_dir, "output": out_dir, "debug": dbg_dir}
+
+            self.stop_event.clear()
+            self.running = True
+            self.total = 0
+            self.done = 0
+            self.skipped = 0
+            self.success = 0
+            self.vlm_fallback = 0
+            self.vlm_retry = 0
+            self.unmatched = 0
+            self.review = 0
+            self.started_at = time.time()
+            self.finished_at = 0.0
+            self.current_file = ""
+            self.matched_stats = {}
+            self.logs = []
+            self.results = []
+
+        self.worker = threading.Thread(target=self._run_worker, args=(cfg, in_dir, st_dir, out_dir, dbg_dir), daemon=True)
+        self.worker.start()
+        return {"ok": True}
+
+    def _run_worker(self, cfg: Dict[str, object], in_dir: Path, st_dir: Path, out_dir: Path, dbg_dir: Path) -> None:
+        try:
+            mode = str(cfg.get("mode", "inpaint"))
+            cleanup = str(cfg.get("cleanup", "lama"))
+            min_scale = float(cfg.get("min_scale", 0.35))
+            max_scale = float(cfg.get("max_scale", 2.50))
+            angle_search = float(cfg.get("stamp_angle_search", 16.0))
+            thresh = float(cfg.get("thresh", 0.45))
+            edge_thresh = float(cfg.get("edge_thresh", 0.40))
+            mask_thr = float(cfg.get("mask_thr", 0.13))
+            dilate = int(cfg.get("dilate", 2))
+            close_k = int(cfg.get("close_k", -1))
+            multi_stamp = bool(cfg.get("multi_stamp", False))
+            use_grid = not bool(cfg.get("no_grid", False))
+            use_edge_scan = not bool(cfg.get("no_edge_scan", False))
+            overwrite = bool(cfg.get("overwrite", False))
+            copy_unmatched = bool(cfg.get("copy_unmatched", False))
+            debug = bool(cfg.get("debug", True))
+            texts_raw = str(cfg.get("texts", "") or "")
+            use_vlm = bool(cfg.get("use_vlm", False))
+            vlm_url = str(cfg.get("vlm_url", "") or "").strip() if use_vlm else ""
+            vlm_model = str(cfg.get("vlm_model", "basalt-model") or "basalt-model").strip()
+            vlm_verify = bool(cfg.get("vlm_verify", False)) and bool(vlm_url)
+            vlm_save_stamps = bool(cfg.get("vlm_save_stamps", False)) and bool(vlm_url)
+            vlm_pad = int(cfg.get("vlm_pad", 12))
+            raw_ms = cfg.get("vlm_max_side", 1600)
+            vlm_max_side = int(raw_ms) if raw_ms not in (None, "") else 1600
+            vlm_timeout = float(cfg.get("vlm_timeout", 60.0))
+            vlm_opts = {
+                "max_tokens": int(cfg.get("vlm_max_tokens", 1024) or 1024),
+                "temperature": float(cfg.get("vlm_temperature", 0.0) or 0.0),
+                "think_mode": str(cfg.get("vlm_think_mode", "auto") or "auto"),
+                "think_budget": int(cfg.get("vlm_think_budget", -1)),
+                "extra_json": str(cfg.get("vlm_extra_json", "") or ""),
+                "img_format": str(cfg.get("vlm_img_format", "jpg") or "jpg"),
+                "img_quality": int(cfg.get("vlm_img_quality", 90) or 90),
+            }
+
+            # 构建兼容 rwb.select_candidates_for_image 的命名空间对象
+            args = argparse.Namespace(
+                thresh=thresh,
+                edge_thresh=edge_thresh,
+                min_scale=min_scale,
+                max_scale=max_scale,
+                stamp_angle_search=angle_search,
+                multi_stamp=multi_stamp,
+                min_size=16,
+                max_size=42,
+                angle=25.0,
+                angle_range=8.0,
+                alpha=None,
+            )
+
+            if not in_dir.exists():
+                self._append_log(f"[错误] 输入目录不存在: {in_dir}")
+                return
+
+            stamps: List[rwb.StampTemplate] = []
+            if st_dir.is_dir():
+                for p in sorted(st_dir.iterdir()):
+                    if p.is_file() and p.suffix.lower() in rwb.IMAGE_EXTS:
+                        try:
+                            st = rwb.load_stamp_template(p)
+                            stamps.append(st)
+                            self._append_log(f"[模板] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (占比={st.fill_ratio:.1%})")
+                        except Exception as e:
+                            self._append_log(f"[跳过模板] {p.name}: {e}")
+
+            fallback_texts = rwb.parse_texts_arg(texts_raw)
+            font_info = rwb.find_default_font()
+            if not stamps and not fallback_texts:
+                self._append_log(f"[错误] 在 {st_dir} 中未找到任何模板，且未填写兜底文案。")
+                return
+
+            exclude_dirs = [st_dir, dbg_dir]
+            if out_dir.resolve() != in_dir.resolve():
+                exclude_dirs.append(out_dir)
+            images = rwb.collect_images(in_dir, exclude_dirs)
+            if not images:
+                self._append_log(f"[提示] 在 {in_dir} 中未找到待处理图片。")
+                return
+
+            with self.lock:
+                self.total = len(images)
+
+            if debug and stamps:
+                st_dbg = dbg_dir / "_stamps"
+                for st in stamps:
+                    rwb.imwrite_unicode(st_dbg / f"{st.name}_extracted.png", np.clip(st.mask * 255.0, 0, 255).astype(np.uint8))
+
+            same_dir_mode = (out_dir.resolve() == in_dir.resolve())
+            lama_box = self.lama_box
+            stamp_hint_names = [st.name for st in stamps]
+            unmatched_records: List[Tuple[str, str]] = []
+            review_records: List[str] = []
+
+            self._append_log(
+                f"开始批处理：{len(images)} 张 | 模板 {len(stamps)} 个 | {mode}/{cleanup}"
+                + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'})" if vlm_url else "")
+            )
+
+            for idx, img_path in enumerate(images, 1):
+                if self.stop_event.is_set():
+                    self._append_log("已按用户请求停止批处理。")
+                    break
+
+                rel_path = img_path.relative_to(in_dir)
+                rel_key = str(rel_path).replace("\\", "/")
+                stem_out = f"{rel_path.stem}_clean.png" if same_dir_mode else f"{rel_path.stem}.png"
+                out_path = out_dir / rel_path.parent / stem_out
+                out_rel = str(out_path.relative_to(out_dir)).replace("\\", "/")
+                copy_path = out_dir / rel_path
+                copy_rel = str(rel_path).replace("\\", "/")
+                dbg_path = dbg_dir / rel_path.parent / f"{rel_path.stem}_debug.png"
+                dbg_rel = str(dbg_path.relative_to(dbg_dir)).replace("\\", "/")
+
+                with self.lock:
+                    self.current_file = rel_key
+
+                already_done = out_path.exists() or (copy_unmatched and not same_dir_mode and copy_path.exists())
+                if already_done and not overwrite:
+                    with self.lock:
+                        self.skipped += 1
+                        self.done += 1
+                        self.results.append({
+                            "name": rel_key,
+                            "status": "skipped",
+                            "label": "跳过",
+                            "info": "output 中已存在",
+                            "input_rel": rel_key,
+                            "output_rel": out_rel if out_path.exists() else copy_rel,
+                            "debug_rel": dbg_rel if dbg_path.exists() else "",
+                        })
+                    continue
+
+                img = rwb.imread_unicode(img_path)
+                if img is None:
+                    with self.lock:
+                        self.skipped += 1
+                        self.done += 1
+                    self._append_log(f"[{idx}/{len(images)}] [跳过] 无法读取 {rel_key}")
+                    continue
+
+                t0 = time.perf_counter()
+                H, W = img.shape[:2]
+                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                hp_cache: Dict[float, np.ndarray] = {}
+
+                selected, best_overall = rwb.select_candidates_for_image(
+                    gray, stamps, fallback_texts, font_info, args, hp_cache
+                )
+
+                # 未命中 -> VLM 兜底 或 标记未匹配
+                if not selected:
+                    diag = "无可用候选"
+                    b_sc = 0.0
+                    b_loc, b_wh = (0, 0), (0, 0)
+                    if best_overall is not None:
+                        b_sc, b_val, b_ang, b_loc, b_wh = best_overall.best_info
+                        diag = f"最高分={best_overall.label} NCC={b_sc:.3f} s={b_val:.2f} da={b_ang:+.1f}°"
+
+                    if vlm_url:
+                        cand_box = (b_loc[0], b_loc[1], b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]) if (b_sc > 0.18 and b_wh[0] > 0) else None
+                        vlm_items = rwb.vlm_detect_watermarks_labeled(
+                            img, vlm_url, vlm_model, max_side=vlm_max_side,
+                            timeout=vlm_timeout, hint_names=stamp_hint_names, candidate_box=cand_box,
+                            vlm_opts=vlm_opts,
+                        )
+                        vlm_boxes = [b for b, _ in vlm_items]
+                        if vlm_boxes:
+                            if vlm_save_stamps:
+                                new_sts = rwb.try_save_vlm_stamps(img, vlm_items, st_dir, stamps, log_cb=self._append_log)
+                                if new_sts:
+                                    stamp_hint_names = [st.name for st in stamps]
+                                    with self.lock:
+                                        self.stamps_updated_seq += 1
+                            vlm_mask = np.zeros(gray.shape, dtype=np.uint8)
+                            vis_v = img.copy()
+                            padded_boxes: List[Tuple[int, int, int, int]] = []
+                            for bx1, by1, bx2, by2 in vlm_boxes:
+                                px1, py1 = max(0, bx1 - vlm_pad), max(0, by1 - vlm_pad)
+                                px2, py2 = min(W, bx2 + vlm_pad), min(H, by2 + vlm_pad)
+                                sm = rwb.build_vlm_stroke_mask(img, (bx1, by1, bx2, by2), pad=vlm_pad, dilate_px=3)
+                                vlm_mask = cv2.bitwise_or(vlm_mask, sm)
+                                padded_boxes.append((px1, py1, px2, py2))
+                                if debug:
+                                    cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
+                                    cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
+                                                cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
+                            out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, lama_box)
+                            flagged = False
+                            if vlm_verify:
+                                for pb in padded_boxes:
+                                    is_clean, res_boxes = rwb.vlm_verify_patch(out_u8, pb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
+                                    if not is_clean:
+                                        rmask = np.zeros(gray.shape, dtype=np.uint8)
+                                        for rb in res_boxes:
+                                            rmask = cv2.bitwise_or(rmask, rwb.build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
+                                        out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box)
+                                        with self.lock:
+                                            self.vlm_retry += 1
+                                        still_ok, _ = rwb.vlm_verify_patch(out_u8, pb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
+                                        if not still_ok:
+                                            flagged = True
+                            rwb.imwrite_unicode(out_path, out_u8)
+                            if debug:
+                                rwb.imwrite_unicode(dbg_path, vis_v)
+                            dt = time.perf_counter() - t0
+                            status_k = "review" if flagged else "vlm"
+                            if flagged:
+                                review_records.append(rel_key)
+                            with self.lock:
+                                self.done += 1
+                                self.success += 1
+                                self.vlm_fallback += 1
+                                if flagged:
+                                    self.review += 1
+                                self.matched_stats["VLM"] = self.matched_stats.get("VLM", 0) + 1
+                                self.results.append({
+                                    "name": rel_key,
+                                    "status": status_k,
+                                    "label": "VLM",
+                                    "info": f"{len(padded_boxes)} 框 · {dt:.1f}s" + (" · 待复核" if flagged else ""),
+                                    "input_rel": rel_key,
+                                    "output_rel": out_rel,
+                                    "debug_rel": dbg_rel if debug else "",
+                                })
+                            self._append_log(f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | {len(padded_boxes)} 框{' [待复核]' if flagged else ''} ({dt:.1f}s)")
+                            rwb._free_mem_if_needed(hp_cache, img.shape)
+                            continue
+
+                    if debug and best_overall is not None and b_sc > 0 and b_wh[0] > 0:
+                        vis_u = img.copy()
+                        cv2.rectangle(vis_u, b_loc, (b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]), (0, 255, 255), 2)
+                        cv2.putText(vis_u, f"best {best_overall.label} {b_sc:.2f}",
+                                    (max(2, b_loc[0]), max(14, b_loc[1] - 4)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1, cv2.LINE_AA)
+                        rwb.imwrite_unicode(dbg_path, vis_u)
+                    copied = False
+                    if copy_unmatched and not same_dir_mode:
+                        copy_path.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(img_path, copy_path)
+                        copied = True
+                    unmatched_records.append((rel_key, diag))
+                    with self.lock:
+                        self.done += 1
+                        self.unmatched += 1
+                        self.results.append({
+                            "name": rel_key,
+                            "status": "unmatched",
+                            "label": "未匹配",
+                            "info": diag + (" · 已原样复制" if copied else ""),
+                            "input_rel": rel_key,
+                            "output_rel": copy_rel if copied else "",
+                            "debug_rel": dbg_rel if (debug and dbg_path.exists()) else "",
+                        })
+                    self._append_log(f"[{idx}/{len(images)}] [{'未匹配-已复制' if copied else '未匹配'}] {rel_key} | {diag}")
+                    continue
+
+                # OpenCV 命中 -> 补全晶格与边缘 + 修补
+                all_hits: List[Tuple[str, rwb.Hit]] = []
+                used_labels: List[str] = []
+                grid_total, edge_total = 0, 0
+                for cand in selected:
+                    used_labels.append(cand.label)
+                    with self.lock:
+                        self.matched_stats[cand.label] = self.matched_stats.get(cand.label, 0) + 1
+                    if cand.stamp_obj is not None:
+                        cand.stamp_obj.hint_scale = cand.best_info[1]
+                        cand.stamp_obj.hint_angle = cand.best_info[2]
+                    extra_hits, gc, ec = rwb.complete_grid_and_edge_hits(
+                        gray, cand.hits, edge_thresh, use_grid=use_grid,
+                        use_edge_scan=use_edge_scan, hp_cache=hp_cache, stamp_obj=cand.stamp_obj,
+                    )
+                    grid_total += gc
+                    edge_total += ec
+                    for h in cand.hits + extra_hits:
+                        all_hits.append((cand.label, h))
+
+                if len(selected) > 1:
+                    all_hits.sort(key=lambda t: t[1][0], reverse=True)
+                    deduped: List[Tuple[str, rwb.Hit]] = []
+                    for lbl, h in all_hits:
+                        _, x, y, tpl, _, _, _ = h
+                        cx, cy = x + tpl.shape[1] / 2.0, y + tpl.shape[0] / 2.0
+                        min_d = 0.50 * max(tpl.shape[1], tpl.shape[0])
+                        if all(np.hypot(cx - (kh[1] + kh[3].shape[1] / 2.0), cy - (kh[2] + kh[3].shape[0] / 2.0)) >= min_d
+                               for _, kh in deduped):
+                            deduped.append((lbl, h))
+                    all_hits = deduped
+
+                out = img.copy().astype(np.float32)
+                repair_mask = np.zeros(gray.shape, dtype=np.uint8)
+                vis = img.copy()
+                stamp_map = {st.name: st for st in stamps}
+                for lbl_name, (sc, x, y, tpl, _, _, src_tag) in all_hits:
+                    th, tw = tpl.shape
+                    st_meta = stamp_map.get(lbl_name)
+                    eff_close_k = close_k
+                    eff_dilate = dilate
+                    if eff_close_k < 0:
+                        if st_meta is not None and st_meta.core_bbox is None and st_meta.fill_ratio >= 0.14:
+                            eff_close_k = 15
+                            eff_dilate = max(eff_dilate, 4)
+                        else:
+                            eff_close_k = 3
+                    roi_pad = max(4, eff_dilate + 4) if eff_close_k >= 9 else 4
+                    rx1, ry1 = max(0, x - roi_pad), max(0, y - roi_pad)
+                    rx2, ry2 = min(W, x + tw + roi_pad), min(H, y + th + roi_pad)
+                    if rx2 <= rx1 or ry2 <= ry1:
+                        continue
+                    if mode == "inpaint":
+                        accepted, rest = False, None
+                        _, _, sm, a_used = rwb.refine_and_unblend_patch(
+                            img, x, y, tpl, None, build_mask_only=True,
+                            mask_thr=mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
+                        )
+                    else:
+                        accepted, rest, sm, a_used = rwb.refine_and_unblend_patch(
+                            img, x, y, tpl, None,
+                            mask_thr=mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
+                        )
+                    if accepted and rest is not None:
+                        out[ry1:ry2, rx1:rx2] = rest
+                        clipped = (img[ry1:ry2, rx1:rx2].max(axis=2) >= 248) & (sm > 0)
+                        repair_mask[ry1:ry2, rx1:rx2] = cv2.bitwise_or(repair_mask[ry1:ry2, rx1:rx2], clipped.astype(np.uint8) * 255)
+                        color = (0, 220, 0)
+                        tag_txt = f"{src_tag}:ok {a_used:.2f}"
+                    else:
+                        repair_mask[ry1:ry2, rx1:rx2] = cv2.bitwise_or(repair_mask[ry1:ry2, rx1:rx2], sm)
+                        color = (255, 200, 0) if src_tag == "grid" else ((255, 0, 255) if src_tag == "edge" else (0, 0, 255))
+                        tag_txt = f"{src_tag} {sc:.2f}"
+                    if debug:
+                        cv2.rectangle(vis, (x, y), (x + tw, y + th), color, 2)
+                        cv2.putText(vis, tag_txt, (max(2, min(W - 88, x)), max(14, min(H - 6, y - 4))),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.43, color, 1, cv2.LINE_AA)
+
+                out_u8 = np.clip(out, 0, 255).astype(np.uint8)
+                if int(np.count_nonzero(repair_mask)) > 0:
+                    out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, lama_box)
+
+                flagged = False
+                if vlm_url and vlm_verify and all_hits:
+                    for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]:
+                        hb = (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
+                        is_clean, res_boxes = rwb.vlm_verify_patch(out_u8, hb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
+                        if not is_clean:
+                            rmask = np.zeros(gray.shape, dtype=np.uint8)
+                            for rx1, ry1, rx2, ry2 in res_boxes:
+                                cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
+                            out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box)
+                            with self.lock:
+                                self.vlm_retry += 1
+                            still_ok, _ = rwb.vlm_verify_patch(out_u8, hb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
+                            if not still_ok:
+                                flagged = True
+                    if flagged:
+                        review_records.append(rel_key)
+
+                rwb.imwrite_unicode(out_path, out_u8)
+                if debug:
+                    rwb.imwrite_unicode(dbg_path, vis)
+                dt = time.perf_counter() - t0
+                lbl_str = "+".join(used_labels)
+                status_k = "review" if flagged else "ok"
+                with self.lock:
+                    self.done += 1
+                    self.success += 1
+                    if flagged:
+                        self.review += 1
+                    self.results.append({
+                        "name": rel_key,
+                        "status": status_k,
+                        "label": lbl_str,
+                        "info": f"命中 {len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}) · {dt:.1f}s" + (" · 待复核" if flagged else ""),
+                        "input_rel": rel_key,
+                        "output_rel": out_rel,
+                        "debug_rel": dbg_rel if debug else "",
+                    })
+                self._append_log(f"[{idx}/{len(images)}] [完成] {rel_key} | {lbl_str} | 命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}){' [待复核]' if flagged else ''} ({dt:.1f}s)")
+                rwb._free_mem_if_needed(hp_cache, img.shape)
+
+            # 写入清单
+            unmatched_log = out_dir / "_unmatched.txt"
+            if unmatched_records:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                unmatched_log.write_text("\n".join(f"{n}\t{d}" for n, d in unmatched_records) + "\n", encoding="utf-8")
+            elif unmatched_log.exists():
+                unmatched_log.unlink()
+            review_log = out_dir / "_review.txt"
+            if review_records:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                review_log.write_text("\n".join(review_records) + "\n", encoding="utf-8")
+            elif review_log.exists():
+                review_log.unlink()
+
+            self._append_log(
+                f"=== 批处理结束 === 完成 {self.done}/{self.total} | 成功 {self.success} | 跳过 {self.skipped} | "
+                f"VLM兜底 {self.vlm_fallback} | 未匹配 {self.unmatched} | 待复核 {self.review}"
+            )
+        except Exception as e:
+            self._append_log(f"[致命错误] {e}")
+        finally:
+            with self.lock:
+                self.running = False
+                self.current_file = ""
+                self.finished_at = time.time()
+
+
+# ---------------------------------------------------------------------------
+# 单文件 HTML/CSS/JS 前端工作台
+# ---------------------------------------------------------------------------
+
+BATCH_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Watermark Workbench</title>
+<style>
+  :root {
+    --bg: #0c0f14;
+    --surface: #12161f;
+    --card: #171d29;
+    --card-hi: #1d2433;
+    --border: #252e40;
+    --border-hi: #36435c;
+    --text: #e9edf5;
+    --muted: #8b96ad;
+    --accent: #4f7cff;
+    --accent-2: #6d5dfc;
+    --accent-h: #3b68f0;
+    --ok: #22c55e;
+    --vlm: #f59e0b;
+    --purple: #a78bfa;
+    --bad: #ef4444;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Microsoft YaHei", sans-serif;
+    overflow: hidden;
+  }
+  .app { display: grid; grid-template-rows: 54px 1fr; height: 100vh; }
+  .batch-view { display: grid; grid-template-columns: 364px 1fr; min-height: 0; overflow: hidden; }
+  .batch-view.hidden { display: none; }
+  .fix-view { display: none; min-height: 0; width: 100%; height: 100%; background: var(--bg); }
+  .fix-view.show { display: block; }
+  .fix-view iframe { width: 100%; height: 100%; border: 0; display: block; }
+
+  /* Topbar */
+  .topbar {
+    display: flex; align-items: center; gap: 10px; padding: 0 16px;
+    background: linear-gradient(180deg, #151a25 0%, #11151e 100%);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 750; font-size: 14.5px; letter-spacing: .1px; margin-right: 4px; }
+  .brand-mark {
+    width: 24px; height: 24px; border-radius: 7px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: inline-flex; align-items: center; justify-content: center; font-size: 13px; color: #fff;
+    box-shadow: 0 2px 10px rgba(79, 124, 255, .35);
+  }
+  .brand span { color: #93b4ff; font-weight: 600; }
+  .nav-tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 2px; }
+  .nav-tab {
+    background: transparent; color: var(--muted); border: 0; border-radius: 6px;
+    padding: 5px 14px; font-size: 12px; font-weight: 600; cursor: pointer; transition: .15s;
+  }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.active {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #fff; box-shadow: 0 2px 8px rgba(79, 124, 255, .3);
+  }
+  .spacer { flex: 1; }
+  .state-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; padding: 3px 10px; border-radius: 99px;
+    background: var(--card); border: 1px solid var(--border); color: #cbd5e1;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
+  .dot.run { background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: pulse 1.4s infinite; }
+  .dot.disc { background: var(--vlm); box-shadow: 0 0 8px var(--vlm); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+
+  .btn {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: .14s; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: var(--card-hi); border-color: var(--border-hi); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    border-color: transparent; color: #fff; font-weight: 600;
+    box-shadow: 0 2px 10px rgba(79, 124, 255, .28);
+  }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.danger { background: rgba(153, 27, 27, .35); border-color: #b91c1c; color: #fecaca; font-weight: 600; }
+  .btn.danger:hover:not(:disabled) { background: rgba(185, 28, 28, .55); }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn.ghost:hover:not(:disabled) { color: var(--text); background: var(--card); }
+  .lang-btn { min-width: 58px; font-weight: 600; letter-spacing: .3px; }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--surface); border-right: 1px solid var(--border);
+    overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px; display: flex; flex-direction: column; gap: 9px;
+    box-shadow: 0 1px 0 rgba(255,255,255,.02) inset;
+  }
+  .card-title {
+    font-size: 11px; font-weight: 700; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .6px;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field label { font-size: 11.5px; color: #b8c2d6; display: flex; justify-content: space-between; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .field input[type=text], .field input[type=number], .field select, .field textarea {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 12px; outline: none; width: 100%; font-family: inherit; transition: border-color .14s;
+  }
+  .field textarea { resize: vertical; min-height: 44px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+  .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .15); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .chk { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #d6dceb; cursor: pointer; }
+  .chk input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; }
+
+  .stamps-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+  .st-item {
+    position: relative; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px; display: flex; flex-direction: column; gap: 4px; align-items: center; transition: .12s;
+  }
+  .st-item:hover { border-color: var(--border-hi); }
+  .st-item img { width: 100%; height: 50px; object-fit: contain; background: #080a0e; border-radius: 5px; }
+  .st-item .st-name { font-size: 11px; font-weight: 600; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .st-item .st-sub { font-size: 10px; color: var(--muted); }
+  .st-del {
+    position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.78); color: #f87171;
+    border: 1px solid #5c1f1f; border-radius: 5px; width: 19px; height: 19px; font-size: 12px;
+    line-height: 1; cursor: pointer; display: none; align-items: center; justify-content: center;
+  }
+  .st-item:hover .st-del { display: flex; }
+  .empty-mini { grid-column: 1 / -1; text-align: center; font-size: 11.5px; color: var(--muted); padding: 12px 6px; border: 1px dashed var(--border); border-radius: 7px; }
+
+  .drawer { display: none; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+  .drawer.show { display: flex; }
+
+  /* Main content */
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 16px; gap: 12px; overflow: hidden; }
+  .stats-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  .stat-box {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 10px 12px; position: relative; overflow: hidden;
+  }
+  .stat-box::after { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 2px; background: transparent; }
+  .stat-box.ok::after { background: var(--ok); }
+  .stat-box.vlm::after { background: var(--vlm); }
+  .stat-box.um::after { background: var(--purple); }
+  .stat-box.rv::after { background: var(--bad); }
+  .stat-box .k { font-size: 11px; color: var(--muted); }
+  .stat-box .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 3px; }
+  .stat-box.ok .v { color: var(--ok); }
+  .stat-box.vlm .v { color: var(--vlm); }
+  .stat-box.um .v { color: var(--purple); }
+  .stat-box.rv .v { color: var(--bad); }
+
+  .progress-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 11px 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .prog-head { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+  .prog-file { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .bar-bg { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--ok)); width: 0%; transition: width .25s ease; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pill { font-size: 11px; padding: 2px 9px; border-radius: 99px; background: var(--card); border: 1px solid var(--border); color: #cbd5e1; }
+
+  .workspace { flex: 1; display: grid; grid-template-rows: 1fr 164px; gap: 12px; min-height: 0; }
+  .gallery-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  }
+  .gal-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  .tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 11px; font-size: 11.5px; cursor: pointer; transition: .12s; }
+  .tab:hover { color: var(--text); border-color: var(--border-hi); }
+  .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .gal-grid { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); grid-auto-rows: max-content; gap: 10px; align-content: start; align-items: start; }
+  .gal-empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 48px 16px; font-size: 12.5px; }
+  .res-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    overflow: hidden; cursor: pointer; transition: .14s;
+    display: flex; flex-direction: column; min-width: 0; align-self: start;
+  }
+  .res-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.32); }
+  .res-thumb { position: relative; flex-shrink: 0; width: 100%; aspect-ratio: 1 / 1; padding: 6px; background: #080a0e; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+  .res-thumb img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block; border-radius: 4px; }
+  .res-badge { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; color: #fff; background: #334155; }
+  .res-badge.ok { background: #16a34a; }
+  .res-badge.vlm { background: #d97706; }
+  .res-badge.unmatched { background: #7e22ce; }
+  .res-badge.review { background: #dc2626; }
+  .res-badge.skipped { background: #475569; }
+  .res-meta { flex-shrink: 0; padding: 7px 8px 8px; line-height: 1.4; }
+  .res-name { font-size: 11px; font-weight: 600; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res-info { font-size: 10px; color: var(--muted); line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+
+  .log-card {
+    background: #080a0f; border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 9px 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px; color: #b7c2d6; overflow-y: auto; white-space: pre-wrap; line-height: 1.55;
+  }
+
+  /* Lightbox modal */
+  .modal { position: fixed; inset: 0; background: rgba(5, 7, 11, .9); backdrop-filter: blur(4px); display: none; flex-direction: column; z-index: 50; }
+  .modal.show { display: flex; }
+  .modal-top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  .modal-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; min-height: 0; position: relative; overflow: hidden; cursor: default; }
+  .m-stage { display: inline-flex; align-items: center; justify-content: center; transform-origin: center center; cursor: grab; will-change: transform; }
+  .m-stage.dragging { cursor: grabbing; }
+  .m-stage img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; border-radius: 8px; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+  .cmp-wrap { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; user-select: none; cursor: grab; }
+  .cmp-wrap.dragging { cursor: grabbing; }
+  .cmp-wrap img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; pointer-events: none; border-radius: 0; }
+  .cmp-over { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .cmp-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; box-shadow: 0 0 8px rgba(79, 124, 255, .6); }
+  .cmp-knob { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 12px rgba(0,0,0,.55); }
+  .cmp-lbl { position: absolute; top: 8px; background: rgba(0,0,0,.74); color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 4px; pointer-events: none; }
+  .m-zoom-pill { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(15, 19, 28, .85); border: 1px solid var(--border-hi); color: #cbd5e1; font-size: 11px; padding: 2px 10px; border-radius: 99px; pointer-events: none; font-variant-numeric: tabular-nums; display: none; }
+  .m-zoom-pill.show { display: block; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    background: rgba(23, 29, 41, .97); border: 1px solid var(--border-hi);
+    padding: 8px 16px; border-radius: 9px; font-size: 12px; opacity: 0; pointer-events: none;
+    transition: opacity .18s; z-index: 60; box-shadow: 0 8px 28px rgba(0,0,0,.45);
+  }
+  .toast.show { opacity: 1; }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-thumb { background: #2c364a; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3b4863; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">✦</span>Watermark <span>Workbench</span></div>
+    <div class="nav-tabs">
+      <button class="nav-tab active" data-main-tab="batch" data-i18n="nav_batch">批量处理</button>
+      <button class="nav-tab" data-main-tab="fix" data-i18n="nav_fix">手动补刀</button>
+    </div>
+    <span class="state-pill"><span class="dot" id="stateDot"></span><span id="runStateText">空闲</span></span>
+    <span class="pill" id="dirBadge">in: 0 · out: 0</span>
+    <div class="spacer"></div>
+    <button class="btn sm lang-btn" id="btnLang" title="Switch language / 切换语言">EN</button>
+    <button class="btn sm" id="btnRefresh" data-i18n="btn_refresh" data-i18n-title="btn_refresh_tip">↻ 刷新</button>
+    <button class="btn danger batch-only" id="btnStop" disabled data-i18n="btn_stop">停止任务</button>
+    <button class="btn primary batch-only" id="btnStart" data-i18n="btn_start">▶ 开始批处理</button>
+  </header>
+
+  <div class="batch-view" id="batchView">
+    <aside class="sidebar">
+      <div class="card">
+        <div class="card-title"><span data-i18n="sec_dirs">目录设置</span><span id="inCountLbl">0</span></div>
+        <div class="field"><label data-i18n="lbl_input">input 目录</label><input type="text" id="dirInput" /></div>
+        <div class="grid2">
+          <div class="field"><label data-i18n="lbl_output">output 目录</label><input type="text" id="dirOutput" /></div>
+          <div class="field"><label data-i18n="lbl_debug">debug 目录</label><input type="text" id="dirDebug" /></div>
+        </div>
+        <div class="field"><label data-i18n="lbl_stamps">stamps 模板目录</label><input type="text" id="dirStamps" /></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span><span data-i18n="sec_stamps">水印模板</span> (<span id="stCount">0</span>)</span>
+          <span style="display:flex;gap:5px">
+            <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-title="btn_discover_tip">🤖 自动发现</button>
+            <label class="btn sm" style="cursor:pointer"><span data-i18n="btn_upload">+ 上传</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
+          </span>
+        </div>
+        <div class="drawer" id="discoverDrawer">
+          <div class="grid2">
+            <div class="field"><label data-i18n="lbl_disc_sample">采样数 (0=全扫)</label><input type="number" id="discSample" value="24" min="0" /></div>
+            <div class="field"><label data-i18n="lbl_disc_min">最少出现图数</label><input type="number" id="discMinImgs" value="2" min="1" /></div>
+          </div>
+          <label class="chk"><span data-i18n="lbl_disc_um">仅扫 output/_unmatched.txt</span><input type="checkbox" id="discUnmatched" /></label>
+          <label class="chk"><span data-i18n="lbl_disc_crops">保存裁块到 debug/</span><input type="checkbox" id="discSaveCrops" /></label>
+          <label class="chk"><span data-i18n="lbl_disc_center">未命中时加扫中心</span><input type="checkbox" id="discCenter" /></label>
+          <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">开始 VLM 自动发现模板</button>
+        </div>
+        <div class="stamps-grid" id="stampsGrid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span data-i18n="sec_params">匹配与修补参数</span></div>
+        <div class="grid2">
+          <div class="field"><label data-i18n="lbl_mode">修补模式</label><select id="cfgMode"><option value="inpaint">inpaint (推荐)</option><option value="auto">auto (逆混合优先)</option></select></div>
+          <div class="field"><label data-i18n="lbl_cleanup">修补后端</label><select id="cfgCleanup"><option value="lama">LaMa (推荐)</option><option value="telea">Telea (快速)</option><option value="none">none (仅检测)</option></select></div>
+        </div>
+        <div class="grid3">
+          <div class="field"><label data-i18n="lbl_min_s">最小缩放</label><input type="number" id="cfgMinS" step="0.05" value="0.35" /></div>
+          <div class="field"><label data-i18n="lbl_max_s">最大缩放</label><input type="number" id="cfgMaxS" step="0.05" value="2.50" /></div>
+          <div class="field"><label data-i18n="lbl_ang">角度半宽</label><input type="number" id="cfgAng" step="1" value="16" /></div>
+        </div>
+        <div class="grid3">
+          <div class="field"><label data-i18n="lbl_thr">NCC 阈值</label><input type="number" id="cfgThr" step="0.02" value="0.45" /></div>
+          <div class="field"><label data-i18n="lbl_edge_thr">边缘阈值</label><input type="number" id="cfgEdgeThr" step="0.02" value="0.40" /></div>
+          <div class="field"><label data-i18n="lbl_dilate">掩膜膨胀</label><input type="number" id="cfgDilate" step="1" value="2" /></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label data-i18n="lbl_mask_thr">掩膜阈值</label><input type="number" id="cfgMaskThr" step="0.01" value="0.13" /></div>
+          <div class="field"><label data-i18n="lbl_close_k">闭运算 (-1自动)</label><input type="number" id="cfgCloseK" step="1" value="-1" /></div>
+        </div>
+        <label class="chk" data-i18n-title="hint_resume"><span data-i18n="lbl_overwrite">覆盖已有成品 (--overwrite)</span><input type="checkbox" id="cfgOverwrite" /></label>
+        <label class="chk"><span data-i18n="lbl_copy_um">未匹配原样复制 (--copy-unmatched)</span><input type="checkbox" id="cfgCopyUM" checked /></label>
+        <label class="chk"><span data-i18n="lbl_debug_out">输出调试框图 (--debug)</span><input type="checkbox" id="cfgDebug" checked /></label>
+        <label class="chk"><span data-i18n="lbl_multi">单图多模板 (--multi-stamp)</span><input type="checkbox" id="cfgMulti" /></label>
+        <div class="field"><label data-i18n="lbl_texts">文字兜底（逗号分隔，可选）</label><input type="text" id="cfgTexts" data-i18n-ph="ph_texts" placeholder="留空则仅用图片模板" /></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span data-i18n="sec_vlm">VLM 模型与叠加文字检测</span>
+          <span style="display:flex;gap:4px">
+            <button class="btn sm ghost" id="btnToggleVlmAdv" data-i18n="btn_model_opts">⚙ 模型参数</button>
+            <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm">测试连接</button>
+          </span>
+        </div>
+        <label class="chk"><span data-i18n="lbl_use_vlm">启用 VLM 检测所有叠加文字</span><input type="checkbox" id="cfgUseVlm" /></label>
+        <label class="chk"><span data-i18n="lbl_vlm_verify">修补后 VLM 自动验收复修</span><input type="checkbox" id="cfgVlmVerify" /></label>
+        <label class="chk"><span data-i18n="lbl_vlm_save_st">VLM 命中新水印自动存为模板</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
+        <div class="field"><label data-i18n="lbl_vlm_url">API 地址</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
+        <div class="grid2">
+          <div class="field"><label data-i18n="lbl_vlm_model">模型名</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_pad">框外扩 (px)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
+        </div>
+        <div class="drawer" id="vlmAdvDrawer">
+          <div class="grid2">
+            <div class="field">
+              <label data-i18n="lbl_think_mode">思考模式</label>
+              <select id="cfgVlmThinkMode">
+                <option value="auto">auto (跟随服务)</option>
+                <option value="off">off (关闭思考)</option>
+                <option value="on">on (开启思考)</option>
+              </select>
+            </div>
+            <div class="field"><label data-i18n="lbl_think_budget">Think Budget (-1默认)</label><input type="number" id="cfgVlmThinkBudget" value="-1" min="-1" step="128" /></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label data-i18n="lbl_max_tokens">Max Tokens</label><input type="number" id="cfgVlmMaxTokens" value="1024" min="128" step="128" /></div>
+            <div class="field"><label data-i18n="lbl_temp">Temperature</label><input type="number" id="cfgVlmTemp" value="0.0" min="0" max="2" step="0.1" /></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label data-i18n="lbl_max_side">整图最长边 (0=原图)</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
+            <div class="field"><label data-i18n="lbl_timeout">超时 (s)</label><input type="number" id="cfgVlmTimeout" value="60" min="5" step="5" /></div>
+          </div>
+          <div class="field">
+            <label data-i18n="lbl_img_fmt">发送图像编码格式</label>
+            <select id="cfgVlmImgFmt">
+              <option value="jpg:90">JPEG 90 (默认推荐)</option>
+              <option value="jpg:95">JPEG 95 (高质量)</option>
+              <option value="png:100">PNG (无损)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label data-i18n="lbl_extra_json">附加 JSON 参数（可选）</label>
+            <textarea id="cfgVlmExtra" placeholder='{"top_p": 0.9}'></textarea>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="stats-row">
+        <div class="stat-box"><div class="k" data-i18n="stat_done">总计 / 已完成</div><div class="v" id="stDone">0 / 0</div></div>
+        <div class="stat-box ok"><div class="k" data-i18n="stat_ok">成功修复</div><div class="v" id="stOk">0</div></div>
+        <div class="stat-box vlm"><div class="k" data-i18n="stat_vlm">VLM 兜底</div><div class="v" id="stVlm">0</div></div>
+        <div class="stat-box um"><div class="k" data-i18n="stat_um">未匹配</div><div class="v" id="stUm">0</div></div>
+        <div class="stat-box rv"><div class="k" data-i18n="stat_rv">待复核</div><div class="v" id="stRv">0</div></div>
+        <div class="stat-box"><div class="k" data-i18n="stat_time">耗时 / 剩余</div><div class="v" id="stTime" style="font-size:15px;margin-top:6px">0s</div></div>
+      </div>
+
+      <div class="progress-card">
+        <div class="prog-head">
+          <b id="progPct">0%</b>
+          <span class="prog-file" id="progFile">等待启动...</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fill" id="progBar"></div></div>
+        <div class="pills" id="tplPills"></div>
+      </div>
+
+      <div class="workspace">
+        <div class="gallery-card">
+          <div class="gal-head">
+            <button class="tab active" data-tab="all" data-i18n="tab_all">全部</button>
+            <button class="tab" data-tab="ok" data-i18n="tab_ok">成功</button>
+            <button class="tab" data-tab="vlm" data-i18n="tab_vlm">VLM</button>
+            <button class="tab" data-tab="unmatched" data-i18n="tab_um">未匹配</button>
+            <button class="tab" data-tab="review" data-i18n="tab_rv">待复核</button>
+            <div class="spacer"></div>
+            <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip">点击卡片对比原图 / 成品 / 调试框</span>
+          </div>
+          <div class="gal-grid" id="galGrid"></div>
+        </div>
+        <div class="log-card" id="logBox">就绪。</div>
+      </div>
+    </main>
+  </div>
+
+  <div class="fix-view" id="fixView">
+    <iframe id="fixFrame" title="Manual Fix Workbench"></iframe>
+  </div>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-top">
+    <b id="mTitle">-</b>
+    <span class="pill" id="mInfo">-</span>
+    <div class="spacer"></div>
+    <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix">送去补刀 →</button>
+    <button class="btn sm active" data-view="compare" data-i18n="view_cmp">分屏对比</button>
+    <button class="btn sm" data-view="output" data-i18n="view_out">成品</button>
+    <button class="btn sm" data-view="input" data-i18n="view_in">原图</button>
+    <button class="btn sm" data-view="debug" data-i18n="view_dbg">调试框图</button>
+    <button class="btn sm" id="mPrev">←</button>
+    <button class="btn sm" id="mNext">→</button>
+    <button class="btn sm" id="mClose" data-i18n="btn_close">关闭 (Esc)</button>
+  </div>
+  <div class="modal-body" id="mBody"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const TOKEN = __TOKEN__;
+const $ = (id) => document.getElementById(id);
+
+const I18N = {
+  zh: {
+    nav_batch: "批量处理", nav_fix: "手动补刀",
+    btn_refresh: "↻ 刷新", btn_refresh_tip: "重新扫描 input / output / stamps 目录并同步补刀台",
+    btn_stop: "停止任务", btn_start: "▶ 开始批处理",
+    sec_dirs: "目录设置", lbl_input: "input 目录", lbl_output: "output 目录", lbl_debug: "debug 目录", lbl_stamps: "stamps 模板目录",
+    sec_stamps: "水印模板", btn_discover: "🤖 自动发现", btn_discover_tip: "调用 VLM 自动发现并提取透明水印模板", btn_upload: "+ 上传",
+    lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 output/_unmatched.txt",
+    lbl_disc_crops: "保存裁块到 debug/", lbl_disc_center: "未命中时加扫中心", btn_disc_start: "开始 VLM 自动发现模板",
+    sec_params: "匹配与修补参数", lbl_mode: "修补模式", lbl_cleanup: "修补后端",
+    lbl_min_s: "最小缩放", lbl_max_s: "最大缩放", lbl_ang: "角度半宽",
+    lbl_thr: "NCC 阈值", lbl_edge_thr: "边缘阈值", lbl_dilate: "掩膜膨胀",
+    lbl_mask_thr: "掩膜阈值", lbl_close_k: "闭运算 (-1自动)",
+    lbl_overwrite: "覆盖已有成品 (--overwrite)",
+    hint_resume: "已默认开启断点续跑：output/ 中已完成的图片会自动跳过。",
+    hint_overwrite: "已开启覆盖模式：将重新处理并覆盖 output/ 中的同名文件。",
+    lbl_copy_um: "未匹配原样复制 (--copy-unmatched)", lbl_debug_out: "输出调试框图 (--debug)",
+    lbl_multi: "单图多模板 (--multi-stamp)", lbl_texts: "文字兜底（逗号分隔，可选）", ph_texts: "留空则仅用图片模板",
+    sec_vlm: "VLM 模型与叠加文字检测", btn_model_opts: "⚙ 模型参数", btn_test_vlm: "测试连接",
+    lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
+    lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_pad: "框外扩 (px)",
+    lbl_think_mode: "思考模式", lbl_think_budget: "Think Budget (-1默认)",
+    lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
+    lbl_max_side: "整图最长边 (0=原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式", lbl_extra_json: "附加 JSON 参数（可选）",
+    stat_done: "总计 / 已完成", stat_ok: "成功修复", stat_vlm: "VLM 兜底", stat_um: "未匹配", stat_rv: "待复核", stat_time: "耗时 / 剩余",
+    tab_all: "全部", tab_ok: "成功", tab_vlm: "VLM", tab_um: "未匹配", tab_rv: "待复核",
+    gal_tip: "点击卡片对比原图 / 成品 / 调试框",
+    gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
+    stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
+    btn_send_fix: "送去补刀 →", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
+    state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
+    prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
+    log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
+    cmp_orig: "原图", cmp_out: "成品", pending_unit: "张待处理", skip_lbl: "跳过",
+    no_dbg: "此图片没有调试框图（未开启 --debug 或跳过）",
+  },
+  en: {
+    nav_batch: "Batch", nav_fix: "Fix Tool",
+    btn_refresh: "↻ Refresh", btn_refresh_tip: "Rescan input / output / stamps folders and sync Fix Tool",
+    btn_stop: "Stop", btn_start: "▶ Start Batch",
+    sec_dirs: "Directories", lbl_input: "input dir", lbl_output: "output dir", lbl_debug: "debug dir", lbl_stamps: "stamps dir",
+    sec_stamps: "Templates", btn_discover: "🤖 Discover", btn_discover_tip: "Auto-discover & extract transparent templates with VLM", btn_upload: "+ Upload",
+    lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan _unmatched.txt only",
+    lbl_disc_crops: "Save crops to debug/", lbl_disc_center: "Scan center fallback", btn_disc_start: "Run VLM Auto-Discovery",
+    sec_params: "Matching & Inpainting", lbl_mode: "Mode", lbl_cleanup: "Backend",
+    lbl_min_s: "Min scale", lbl_max_s: "Max scale", lbl_ang: "Angle ±°",
+    lbl_thr: "NCC thresh", lbl_edge_thr: "Edge thresh", lbl_dilate: "Dilate",
+    lbl_mask_thr: "Mask thresh", lbl_close_k: "Close (-1 auto)",
+    lbl_overwrite: "Overwrite existing (--overwrite)",
+    hint_resume: "Resume is ON by default: existing files in output/ are skipped.",
+    hint_overwrite: "Overwrite is ON: existing files in output/ will be reprocessed.",
+    lbl_copy_um: "Copy unmatched (--copy-unmatched)", lbl_debug_out: "Save debug images (--debug)",
+    lbl_multi: "Multi-stamp per image (--multi-stamp)", lbl_texts: "Text fallback (comma-sep, optional)", ph_texts: "Leave empty to use image stamps only",
+    sec_vlm: "VLM Model & Overlay Text", btn_model_opts: "⚙ Model Opts", btn_test_vlm: "Ping VLM",
+    lbl_use_vlm: "Detect all overlaid text with VLM", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
+    lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_pad: "Box pad (px)",
+    lbl_think_mode: "Thinking mode", lbl_think_budget: "Think Budget (-1 auto)",
+    lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
+    lbl_max_side: "Max side (0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding", lbl_extra_json: "Extra JSON payload (optional)",
+    stat_done: "Total / Done", stat_ok: "Repaired", stat_vlm: "VLM Fallback", stat_um: "Unmatched", stat_rv: "Needs Review", stat_time: "Elapsed / ETA",
+    tab_all: "All", tab_ok: "Success", tab_vlm: "VLM", tab_um: "Unmatched", tab_rv: "Review",
+    gal_tip: "Click any card to compare before / after / debug",
+    gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
+    stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
+    btn_send_fix: "Open in Fix Tool →", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
+    state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
+    prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
+    log_ready: "Ready. Adjust settings on the left and click Start Batch.",
+    cmp_orig: "Original", cmp_out: "Output", pending_unit: "images", skip_lbl: "Skipped",
+    no_dbg: "No debug image for this item (--debug disabled or skipped)",
+  },
+};
+
+let lang = localStorage.getItem("wm_lang") || "zh";
+let tab = "all";
+let allResults = [];
+let filteredResults = [];
+let modalIdx = -1;
+let modalView = "compare";
+let splitPos = 0.5;
+let lastLogCount = 0;
+let lastResCount = 0;
+let lastDiscoverSeq = 0;
+let lastStampsSeq = 0;
+let mediaRev = 1;
+let fixLoaded = false;
+let lastStatus = null;
+let pollTimer = null;
+
+function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
+
+function applyLang() {
+  document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+  $("btnLang").textContent = lang === "en" ? "中文" : "EN";
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  if (lastStatus) applyStatus(lastStatus);
+  else $("logBox").textContent = t("log_ready");
+  renderGallery();
+  if (fixLoaded) {
+    try { $("fixFrame").contentWindow.postMessage({ type: "fix_set_lang", lang }, "*"); } catch {}
+  }
+}
+
+const PERSIST_IDS = [
+  "dirInput","dirOutput","dirDebug","dirStamps",
+  "cfgMode","cfgCleanup","cfgMinS","cfgMaxS","cfgAng","cfgThr","cfgEdgeThr","cfgDilate",
+  "cfgMaskThr","cfgCloseK","cfgOverwrite","cfgCopyUM","cfgDebug","cfgMulti","cfgTexts",
+  "cfgUseVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmPad",
+  "cfgVlmThinkMode","cfgVlmThinkBudget","cfgVlmMaxTokens","cfgVlmTemp","cfgVlmMaxSide","cfgVlmTimeout","cfgVlmImgFmt","cfgVlmExtra",
+  "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter"
+];
+let _savePrefsTimer = null;
+function collectPrefs() {
+  const o = { _lang: lang };
+  for (const id of PERSIST_IDS) {
+    const el = $(id);
+    if (!el) continue;
+    o[id] = el.type === "checkbox" ? el.checked : el.value;
+  }
+  return o;
+}
+function savePrefs(immediate = false) {
+  const o = collectPrefs();
+  localStorage.setItem("wm_batch_prefs", JSON.stringify(o));
+  const flush = () => {
+    apiPost("/api/prefs", o).catch(() => {});
+  };
+  clearTimeout(_savePrefsTimer);
+  if (immediate) flush();
+  else _savePrefsTimer = setTimeout(flush, 300);
+}
+function applyPrefs(o) {
+  if (!o || typeof o !== "object") return;
+  if (o._lang === "zh" || o._lang === "en") {
+    lang = o._lang;
+    localStorage.setItem("wm_lang", lang);
+  }
+  for (const id of PERSIST_IDS) {
+    if (!(id in o)) continue;
+    const el = $(id);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!o[id];
+    else if (o[id] !== null && o[id] !== undefined) {
+      if (id.startsWith("dir") && String(o[id]) === "") continue;
+      el.value = o[id];
+    }
+  }
+}
+function loadPrefs() {
+  try { applyPrefs(JSON.parse(localStorage.getItem("wm_batch_prefs") || "{}")); } catch {}
+}
+
+function getVlmOpts() {
+  const fmtRaw = ($("cfgVlmImgFmt").value || "jpg:90").split(":");
+  return {
+    max_tokens: parseInt($("cfgVlmMaxTokens").value, 10) || 1024,
+    temperature: parseFloat($("cfgVlmTemp").value) || 0.0,
+    think_mode: $("cfgVlmThinkMode").value || "auto",
+    think_budget: parseInt($("cfgVlmThinkBudget").value, 10),
+    extra_json: $("cfgVlmExtra").value || "",
+    img_format: fmtRaw[0] || "jpg",
+    img_quality: parseInt(fmtRaw[1], 10) || 90,
+  };
+}
+
+function toast(msg, ms = 2400) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), ms);
+}
+async function apiPost(url, body = {}) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Token": TOKEN },
+    body: JSON.stringify(body),
+  });
+  return r.json();
+}
+function fmtSec(s) {
+  s = Math.round(s);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return `${m}m${String(s % 60).padStart(2, "0")}s`;
+}
+function mediaUrl(kind, rel, thumb = false) {
+  return `/api/media?kind=${encodeURIComponent(kind)}&rel=${encodeURIComponent(rel)}${thumb ? "&thumb=1" : ""}&v=${mediaRev}`;
+}
+
+function switchMainTab(name, openRel = "") {
+  document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.mainTab === name));
+  $("batchView").classList.toggle("hidden", name !== "batch");
+  $("fixView").classList.toggle("show", name === "fix");
+  document.querySelectorAll(".batch-only").forEach((el) => { el.style.display = name === "batch" ? "" : "none"; });
+  if (name === "fix") {
+    const fr = $("fixFrame");
+    if (!fixLoaded) {
+      fixLoaded = true;
+      fr.src = "/fix/";
+      fr.addEventListener("load", () => {
+        setTimeout(() => {
+          fr.contentWindow.postMessage({ type: "fix_set_lang", lang }, "*");
+          if (openRel) fr.contentWindow.postMessage({ type: "fix_open_rel", rel: openRel }, "*");
+        }, 220);
+      }, { once: true });
+    } else {
+      fr.contentWindow.postMessage({ type: "fix_set_lang", lang }, "*");
+      if (openRel) fr.contentWindow.postMessage({ type: "fix_open_rel", rel: openRel }, "*");
+    }
+  }
+}
+
+async function doRefresh(openRel = "") {
+  const btn = $("btnRefresh");
+  btn.disabled = true;
+  try {
+    const r = await apiPost("/api/refresh", {
+      input_dir: $("dirInput").value,
+      output_dir: $("dirOutput").value,
+      debug_dir: $("dirDebug").value,
+      stamps_dir: $("dirStamps").value,
+    });
+    if (!r.ok) { toast(r.error || "Refresh failed"); return; }
+    mediaRev = r.media_rev || (mediaRev + 1);
+    $("inCountLbl").textContent = `${r.input_count} ${t("pending_unit")}`;
+    $("dirBadge").textContent = `in: ${r.input_count} · out: ${r.output_count}`;
+    renderStamps(r.stamps);
+    renderGallery();
+    if (modalIdx >= 0) renderModal();
+    if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: openRel }, "*");
+    toast(lang === "en"
+      ? `Refreshed: in ${r.input_count} · out ${r.output_count} · stamps ${r.stamps.length}`
+      : `已刷新：input ${r.input_count} 张 · output ${r.output_count} 张 · 模板 ${r.stamps.length} 个`);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderStamps(stamps) {
+  $("stCount").textContent = stamps.length;
+  const g = $("stampsGrid");
+  g.innerHTML = "";
+  if (!stamps.length) {
+    g.innerHTML = `<div class="empty-mini">${t("stamps_empty")}</div>`;
+    return;
+  }
+  for (const st of stamps) {
+    const d = document.createElement("div");
+    d.className = "st-item";
+    d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%`;
+    d.innerHTML = `
+      <button class="st-del" title="Delete">×</button>
+      ${st.thumb ? `<img src="${st.thumb}" />` : '<div style="height:50px"></div>'}
+      <div class="st-name">${st.name}</div>
+      <div class="st-sub">${st.mode_tag} · ${(st.fill*100).toFixed(1)}%</div>`;
+    d.querySelector(".st-del").onclick = async (e) => {
+      e.stopPropagation();
+      const msg = lang === "en" ? `Delete template ${st.file}?` : `确定删除模板 ${st.file}？`;
+      if (!confirm(msg)) return;
+      const r = await apiPost("/api/stamp/delete", { file: st.file });
+      if (r.ok) { renderStamps(r.stamps); toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`); }
+      else toast(r.error || "Delete failed");
+    };
+    g.appendChild(d);
+  }
+}
+
+function getFiltered() {
+  if (tab === "all") return allResults;
+  if (tab === "ok") return allResults.filter((x) => x.status === "ok" || x.status === "vlm");
+  return allResults.filter((x) => x.status === tab);
+}
+
+function renderGallery() {
+  filteredResults = getFiltered();
+  const grid = $("galGrid");
+  grid.innerHTML = "";
+  if (!filteredResults.length) {
+    grid.innerHTML = `<div class="gal-empty">${t("gal_empty")}</div>`;
+    return;
+  }
+  filteredResults.forEach((item, i) => {
+    const thumbSrc = item.output_rel ? mediaUrl("output", item.output_rel, true) : mediaUrl("input", item.input_rel, true);
+    const card = document.createElement("div");
+    card.className = "res-card";
+    card.innerHTML = `
+      <div class="res-thumb">
+        <img loading="lazy" src="${thumbSrc}" />
+        <span class="res-badge ${item.status}">${item.label}</span>
+      </div>
+      <div class="res-meta">
+        <div class="res-name" title="${item.name}">${item.name}</div>
+        <div class="res-info" title="${item.info}">${item.info}</div>
+      </div>`;
+    card.onclick = () => openModal(i);
+    grid.appendChild(card);
+  });
+}
+
+let mZoom = 1.0, mPanX = 0, mPanY = 0, mPanning = false, mDidPan = false;
+let mPanStartX = 0, mPanStartY = 0, mPanOriginX = 0, mPanOriginY = 0;
+
+function resetModalView() {
+  mZoom = 1.0; mPanX = 0; mPanY = 0;
+  applyModalTransform();
+}
+function applyModalTransform() {
+  const st = $("mStage");
+  if (st) st.style.transform = `translate(${mPanX}px, ${mPanY}px) scale(${mZoom})`;
+  const zp = $("mZoomPill");
+  if (zp) {
+    zp.textContent = `${Math.round(mZoom * 100)}%`;
+    zp.classList.toggle("show", Math.abs(mZoom - 1.0) > 0.01);
+  }
+}
+
+function openModal(idx) {
+  if (idx < 0 || idx >= filteredResults.length) return;
+  modalIdx = idx;
+  resetModalView();
+  $("modal").classList.add("show");
+  renderModal();
+}
+function closeModal() {
+  $("modal").classList.remove("show");
+  modalIdx = -1;
+  mPanning = false;
+}
+function renderModal() {
+  const item = filteredResults[modalIdx];
+  if (!item) return;
+  $("mTitle").textContent = `[${modalIdx + 1}/${filteredResults.length}] ${item.name}`;
+  $("mInfo").textContent = `${item.label} · ${item.info}`;
+  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === modalView));
+
+  const body = $("mBody");
+  const inSrc = mediaUrl("input", item.input_rel);
+  const outSrc = item.output_rel ? mediaUrl("output", item.output_rel) : inSrc;
+  const dbgSrc = item.debug_rel ? mediaUrl("debug", item.debug_rel) : "";
+
+  let inner = "";
+  if (modalView === "compare" && item.output_rel) {
+    inner = `
+      <div class="cmp-wrap" id="cmpWrap">
+        <img src="${outSrc}" id="cmpBase" />
+        <div class="cmp-over" id="cmpOver" style="clip-path:inset(0 ${(1-splitPos)*100}% 0 0)">
+          <img src="${inSrc}" />
+        </div>
+        <div class="cmp-line" id="cmpLine" style="left:${splitPos*100}%"><div class="cmp-knob">⇄</div></div>
+        <span class="cmp-lbl" style="left:8px">${t("cmp_orig")}</span>
+        <span class="cmp-lbl" style="right:8px">${t("cmp_out")}</span>
+      </div>`;
+  } else if (modalView === "input") {
+    inner = `<img src="${inSrc}" />`;
+  } else if (modalView === "debug") {
+    inner = dbgSrc ? `<img src="${dbgSrc}" />` : `<div style="color:var(--muted)">${t("no_dbg")}</div>`;
+  } else {
+    inner = `<img src="${outSrc}" />`;
+  }
+
+  body.innerHTML = `<div class="m-stage" id="mStage">${inner}</div><div class="m-zoom-pill" id="mZoomPill">100%</div>`;
+  const stage = $("mStage");
+  applyModalTransform();
+
+  // 点击周围空白区域关闭预览（拖拽后松开不误关）
+  body.onclick = (e) => {
+    if (mDidPan) { mDidPan = false; return; }
+    if (e.target === body) closeModal();
+  };
+
+  // 双击复位缩放
+  stage.ondblclick = (e) => {
+    e.stopPropagation();
+    resetModalView();
+  };
+
+  // 滚轮围绕当前位置平滑缩放 (0.5x ~ 8x)
+  body.onwheel = (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : (1 / 1.15);
+    const nextZoom = Math.max(0.5, Math.min(8.0, mZoom * factor));
+    const rect = body.getBoundingClientRect();
+    const ox = e.clientX - (rect.left + rect.width / 2);
+    const oy = e.clientY - (rect.top + rect.height / 2);
+    const ratio = nextZoom / mZoom;
+    mPanX = ox - (ox - mPanX) * ratio;
+    mPanY = oy - (oy - mPanY) * ratio;
+    mZoom = nextZoom;
+    if (Math.abs(mZoom - 1.0) < 0.04) { mZoom = 1.0; mPanX = 0; mPanY = 0; }
+    applyModalTransform();
+  };
+
+  // 鼠标左键拖拽平移
+  stage.onmousedown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    mPanning = true;
+    mDidPan = false;
+    mPanStartX = e.clientX;
+    mPanStartY = e.clientY;
+    mPanOriginX = mPanX;
+    mPanOriginY = mPanY;
+    stage.classList.add("dragging");
+    const cw = $("cmpWrap");
+    if (cw) cw.classList.add("dragging");
+  };
+  window.onmousemove = (e) => {
+    if (mPanning) {
+      const dx = e.clientX - mPanStartX;
+      const dy = e.clientY - mPanStartY;
+      if (Math.hypot(dx, dy) > 3) mDidPan = true;
+      mPanX = mPanOriginX + dx;
+      mPanY = mPanOriginY + dy;
+      applyModalTransform();
+      return;
+    }
+  };
+  window.onmouseup = () => {
+    if (!mPanning) return;
+    mPanning = false;
+    stage.classList.remove("dragging");
+    const cw = $("cmpWrap");
+    if (cw) cw.classList.remove("dragging");
+  };
+
+  // 分屏对比：分界线直接跟随鼠标光标移动（无需按住拖拽）
+  const wrap = $("cmpWrap");
+  if (wrap) {
+    const setPos = (clientX) => {
+      const r = wrap.getBoundingClientRect();
+      if (r.width <= 0) return;
+      splitPos = Math.max(0.01, Math.min(0.99, (clientX - r.left) / r.width));
+      const ov = $("cmpOver"), ln = $("cmpLine");
+      if (ov) ov.style.clipPath = `inset(0 ${(1 - splitPos) * 100}% 0 0)`;
+      if (ln) ln.style.left = `${splitPos * 100}%`;
+    };
+    wrap.addEventListener("mousemove", (e) => {
+      if (!mPanning) setPos(e.clientX);
+    });
+  }
+}
+
+function applyStatus(s) {
+  lastStatus = s;
+  const busy = !!(s.running || s.discover_running);
+  $("stDone").textContent = `${s.done} / ${s.total}`;
+  $("stOk").textContent = s.success;
+  $("stVlm").textContent = s.vlm_fallback;
+  $("stUm").textContent = s.unmatched;
+  $("stRv").textContent = s.review;
+  $("stTime").textContent = s.running ? `${fmtSec(s.elapsed)} / ${fmtSec(s.eta)}` : fmtSec(s.elapsed);
+
+  const pct = s.total > 0 ? Math.round((s.done / s.total) * 100) : 0;
+  $("progPct").textContent = s.discover_running ? "VLM" : `${pct}%`;
+  $("progBar").style.width = `${s.discover_running ? 100 : pct}%`;
+  $("progFile").textContent = busy ? `${t("prog_cur")}${s.current_file}` : (s.total > 0 ? t("prog_done") : t("prog_wait"));
+
+  const dot = $("stateDot");
+  dot.className = "dot" + (s.discover_running ? " disc" : (s.running ? " run" : ""));
+  $("runStateText").textContent = s.discover_running ? t("state_disc") : (s.running ? t("state_run") : t("state_idle"));
+  $("btnStart").disabled = busy;
+  $("btnDiscoverStart").disabled = busy;
+  $("btnStop").disabled = !busy;
+
+  const pills = $("tplPills");
+  pills.innerHTML = "";
+  for (const [k, v] of Object.entries(s.matched_stats || {})) {
+    const sp = document.createElement("span");
+    sp.className = "pill";
+    sp.textContent = `${k}: ${v}`;
+    pills.appendChild(sp);
+  }
+  if (s.skipped > 0) {
+    const sp = document.createElement("span");
+    sp.className = "pill";
+    sp.textContent = `${t("skip_lbl")}: ${s.skipped}`;
+    pills.appendChild(sp);
+  }
+
+  if (s.logs && s.logs.length !== lastLogCount) {
+    lastLogCount = s.logs.length;
+    const lb = $("logBox");
+    const nearBottom = lb.scrollHeight - lb.scrollTop - lb.clientHeight < 60;
+    lb.textContent = s.logs.join("\n") || t("log_ready");
+    if (nearBottom) lb.scrollTop = lb.scrollHeight;
+  }
+
+  if (s.results && s.results.length !== lastResCount) {
+    allResults = s.results;
+    lastResCount = s.results.length;
+    renderGallery();
+  }
+
+  if (typeof s.stamps_updated_seq === "number" && s.stamps_updated_seq > lastStampsSeq) {
+    lastStampsSeq = s.stamps_updated_seq;
+    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) renderStamps(d.stamps); }).catch(() => {});
+  }
+
+  if (typeof s.discover_done_seq === "number" && s.discover_done_seq > lastDiscoverSeq) {
+    const isBoot = lastDiscoverSeq === 0 && !pollTimer;
+    lastDiscoverSeq = s.discover_done_seq;
+    if (!isBoot) {
+      fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) renderStamps(d.stamps); }).catch(() => {});
+      const sm = s.discover_summary || {};
+      if (sm.ok) {
+        const nNew = (sm.saved || []).length;
+        const nDup = (sm.skipped_dup || []).length;
+        toast(lang === "en" ? `Discovery done: +${nNew} new, ${nDup} duplicates skipped` : `自动发现完成：新增 ${nNew} 个模板，跳过重复 ${nDup} 个`, 3600);
+      } else {
+        toast(lang === "en" ? `Discovery failed: ${sm.error || "see logs"}` : `自动发现失败：${sm.error || "请查看日志"}`, 3600);
+      }
+    }
+  }
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    applyStatus(s);
+    if (!s.running && !s.discover_running && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      if (lastDiscoverSeq === s.discover_done_seq && s.total > 0 && s.done >= s.total) {
+        toast(lang === "en" ? "Batch completed" : "批处理已结束");
+      }
+    }
+  } catch {}
+}
+
+// Wire UI
+$("btnLang").onclick = () => {
+  lang = lang === "en" ? "zh" : "en";
+  localStorage.setItem("wm_lang", lang);
+  savePrefs(true);
+  applyLang();
+};
+PERSIST_IDS.forEach((id) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("change", () => savePrefs(true));
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+    el.addEventListener("input", () => savePrefs(false));
+  }
+});
+document.querySelectorAll(".tab").forEach((b) => {
+  b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === b));
+    renderGallery();
+  };
+});
+document.querySelectorAll("[data-view]").forEach((b) => {
+  b.onclick = () => { modalView = b.dataset.view; renderModal(); };
+});
+$("mClose").onclick = closeModal;
+$("mPrev").onclick = () => { if (modalIdx > 0) openModal(modalIdx - 1); };
+$("mNext").onclick = () => { if (modalIdx + 1 < filteredResults.length) openModal(modalIdx + 1); };
+window.addEventListener("keydown", (e) => {
+  if (!$("modal").classList.contains("show")) return;
+  if (e.key === "Escape") closeModal();
+  if (e.key === "ArrowLeft" && modalIdx > 0) openModal(modalIdx - 1);
+  if (e.key === "ArrowRight" && modalIdx + 1 < filteredResults.length) openModal(modalIdx + 1);
+});
+
+$("stampUpload").onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const r = await apiPost("/api/stamp/upload", { file: f.name, data_b64: rd.result });
+    if (r.ok) { renderStamps(r.stamps); toast(lang === "en" ? `Uploaded ${f.name}` : `已上传模板 ${f.name}`); }
+    else toast(r.error || "Upload failed");
+  };
+  rd.readAsDataURL(f);
+  e.target.value = "";
+};
+
+$("btnToggleDiscover").onclick = () => $("discoverDrawer").classList.toggle("show");
+$("btnToggleVlmAdv").onclick = () => $("vlmAdvDrawer").classList.toggle("show");
+
+$("btnDiscoverStart").onclick = async () => {
+  const vo = getVlmOpts();
+  const cfg = {
+    input_dir: $("dirInput").value,
+    output_dir: $("dirOutput").value,
+    debug_dir: $("dirDebug").value,
+    stamps_dir: $("dirStamps").value,
+    vlm_url: $("cfgVlmUrl").value,
+    vlm_model: $("cfgVlmModel").value,
+    vlm_timeout: parseFloat($("cfgVlmTimeout").value) || 60,
+    vlm_max_tokens: vo.max_tokens,
+    vlm_temperature: vo.temperature,
+    vlm_think_mode: vo.think_mode,
+    vlm_think_budget: isNaN(vo.think_budget) ? -1 : vo.think_budget,
+    vlm_extra_json: vo.extra_json,
+    vlm_img_format: vo.img_format,
+    vlm_img_quality: vo.img_quality,
+    sample: parseInt($("discSample").value, 10) || 0,
+    min_images: parseInt($("discMinImgs").value, 10) || 2,
+    use_unmatched: $("discUnmatched").checked,
+    save_crops: $("discSaveCrops").checked,
+    scan_center: $("discCenter").checked,
+  };
+  lastLogCount = 0;
+  const r = await apiPost("/api/stamp/discover", cfg);
+  if (!r.ok) return toast(r.error || "Failed to start");
+  toast(lang === "en" ? "VLM auto-discovery started..." : "已启动 VLM 自动发现模板...");
+  poll();
+  if (!pollTimer) pollTimer = setInterval(poll, 700);
+};
+
+$("btnTestVlm").onclick = async () => {
+  $("btnTestVlm").disabled = true;
+  toast(lang === "en" ? "Pinging VLM..." : "正在探测 VLM...");
+  const r = await apiPost("/api/vlm/probe", {
+    url: $("cfgVlmUrl").value,
+    model: $("cfgVlmModel").value,
+    vlm_opts: getVlmOpts(),
+  });
+  $("btnTestVlm").disabled = false;
+  if (r.ok) toast(lang === "en" ? `VLM OK (${r.ms}ms): ${r.reply}` : `VLM 连接成功 (${r.ms}ms): ${r.reply}`);
+  else toast((lang === "en" ? "VLM error: " : "VLM 连接失败: ") + r.error, 3800);
+};
+
+$("btnStart").onclick = async () => {
+  const vo = getVlmOpts();
+  const cfg = {
+    input_dir: $("dirInput").value,
+    output_dir: $("dirOutput").value,
+    debug_dir: $("dirDebug").value,
+    stamps_dir: $("dirStamps").value,
+    mode: $("cfgMode").value,
+    cleanup: $("cfgCleanup").value,
+    min_scale: parseFloat($("cfgMinS").value),
+    max_scale: parseFloat($("cfgMaxS").value),
+    stamp_angle_search: parseFloat($("cfgAng").value),
+    thresh: parseFloat($("cfgThr").value),
+    edge_thresh: parseFloat($("cfgEdgeThr").value),
+    dilate: parseInt($("cfgDilate").value, 10),
+    mask_thr: parseFloat($("cfgMaskThr").value),
+    close_k: parseInt($("cfgCloseK").value, 10),
+    overwrite: $("cfgOverwrite").checked,
+    copy_unmatched: $("cfgCopyUM").checked,
+    debug: $("cfgDebug").checked,
+    multi_stamp: $("cfgMulti").checked,
+    texts: $("cfgTexts").value,
+    use_vlm: $("cfgUseVlm").checked,
+    vlm_verify: $("cfgVlmVerify").checked,
+    vlm_save_stamps: $("cfgVlmSaveStamps").checked,
+    vlm_url: $("cfgVlmUrl").value,
+    vlm_model: $("cfgVlmModel").value,
+    vlm_pad: parseInt($("cfgVlmPad").value, 10),
+    vlm_max_side: (() => { const n = parseInt($("cfgVlmMaxSide").value, 10); return Number.isFinite(n) && n >= 0 ? n : 1600; })(),
+    vlm_timeout: parseFloat($("cfgVlmTimeout").value) || 60,
+    vlm_max_tokens: vo.max_tokens,
+    vlm_temperature: vo.temperature,
+    vlm_think_mode: vo.think_mode,
+    vlm_think_budget: isNaN(vo.think_budget) ? -1 : vo.think_budget,
+    vlm_extra_json: vo.extra_json,
+    vlm_img_format: vo.img_format,
+    vlm_img_quality: vo.img_quality,
+  };
+  savePrefs();
+  lastLogCount = 0; lastResCount = 0; allResults = []; renderGallery();
+  const r = await apiPost("/api/start", cfg);
+  if (!r.ok) return toast(r.error || "Failed to start");
+  toast(lang === "en" ? "Batch started" : "批处理已启动");
+  poll();
+  pollTimer = setInterval(poll, 700);
+};
+
+$("btnStop").onclick = async () => {
+  await apiPost("/api/stop");
+  toast(lang === "en" ? "Stopping..." : "正在停止...");
+};
+
+$("btnRefresh").onclick = () => doRefresh();
+document.querySelectorAll(".nav-tab").forEach((b) => {
+  b.onclick = () => switchMainTab(b.dataset.mainTab);
+});
+$("mSendFix").onclick = async () => {
+  const item = filteredResults[modalIdx];
+  if (!item) return;
+  const targetRel = item.output_rel || item.name;
+  closeModal();
+  if (fixLoaded) {
+    switchMainTab("fix");
+    await doRefresh(targetRel);
+  } else {
+    switchMainTab("fix", targetRel);
+  }
+};
+window.addEventListener("message", (e) => {
+  const msg = e.data || {};
+  if (msg.type === "fix_saved") {
+    mediaRev += 1;
+    renderGallery();
+  } else if (msg.type === "fix_stamp_added") {
+    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) renderStamps(d.stamps); }).catch(() => {});
+  }
+});
+
+(async function boot() {
+  loadPrefs();
+  applyLang();
+  const d = await (await fetch("/api/init")).json();
+  $("dirInput").value = d.dirs.input;
+  $("dirOutput").value = d.dirs.output;
+  $("dirDebug").value = d.dirs.debug;
+  $("dirStamps").value = d.dirs.stamps;
+  // 服务端磁盘配置 .workbench_config.json 优先，跨浏览器/换端口不丢失
+  if (d.prefs && Object.keys(d.prefs).length > 0) {
+    applyPrefs(d.prefs);
+    localStorage.setItem("wm_batch_prefs", JSON.stringify(collectPrefs()));
+    applyLang();
+  }
+  mediaRev = d.media_rev || 1;
+  $("inCountLbl").textContent = `${d.input_count} ${t("pending_unit")}`;
+  $("dirBadge").textContent = `in: ${d.input_count} · out: ${d.output_count || 0}`;
+  renderStamps(d.stamps);
+  lastDiscoverSeq = d.status.discover_done_seq || 0;
+  lastStampsSeq = d.status.stamps_updated_seq || 0;
+  applyStatus(d.status);
+  if (d.status.running || d.status.discover_running) pollTimer = setInterval(poll, 700);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def make_handler(mgr: BatchManager):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:
+            return
+
+        def _send(self, code: int, data: bytes, ctype: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(self, code: int, obj: object) -> None:
+            self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _read_json(self) -> Dict[str, object]:
+            ln = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(ln) if ln > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path in ("/", "/index.html"):
+                html = BATCH_HTML.replace("__TOKEN__", json.dumps(mgr.token))
+                self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if parsed.path == "/fix":
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", "/fix/")
+                self.end_headers()
+                return
+            if parsed.path.startswith("/fix/"):
+                sub_path = parsed.path[4:]  # keep leading /
+                wb = mgr.ensure_fix_wb(reload=False)
+                def _sb(code: int, data: bytes, ctype: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    if extra_headers:
+                        for k, v in extra_headers.items():
+                            self.send_header(k, v)
+                    self.end_headers()
+                    self.wfile.write(data)
+                if fg.handle_fix_get(wb, sub_path, qs, _sb, self._send_json, api_base="/fix"):
+                    return
+                self._send(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain")
+                return
+            if parsed.path == "/api/init":
+                self._send_json(HTTPStatus.OK, mgr.get_init())
+                return
+            if parsed.path == "/api/status":
+                self._send_json(HTTPStatus.OK, mgr.get_status())
+                return
+            if parsed.path == "/api/stamps":
+                self._send_json(HTTPStatus.OK, {"ok": True, "stamps": mgr.list_stamps_info()})
+                return
+            if parsed.path == "/api/media":
+                kind = qs.get("kind", [""])[0]
+                rel = qs.get("rel", [""])[0]
+                thumb = qs.get("thumb", ["0"])[0] == "1"
+                data, ctype = mgr.get_media(kind, rel, thumb=thumb)
+                if not data:
+                    self._send(HTTPStatus.NOT_FOUND, b"", "text/plain")
+                    return
+                self._send(HTTPStatus.OK, data, ctype)
+                return
+            self._send(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain")
+
+        def do_POST(self) -> None:
+            path = urllib.parse.urlparse(self.path).path
+            if path.startswith("/fix/"):
+                sub_path = path[4:]
+                wb = mgr.ensure_fix_wb(reload=False)
+                if self.headers.get("X-Token") != wb.token:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid token"})
+                    return
+                try:
+                    body = self._read_json()
+                    if sub_path == "/api/save":
+                        res = wb.save_curr()
+                        mgr.bump_media_rev()
+                        self._send_json(HTTPStatus.OK, res)
+                        return
+                    if fg.handle_fix_post(wb, sub_path, body, self._send_json, shutdown_cb=None):
+                        return
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                except Exception as e:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(e)})
+                return
+            if self.headers.get("X-Token") != mgr.token:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid token"})
+                return
+            try:
+                body = self._read_json()
+                if path == "/api/start":
+                    self._send_json(HTTPStatus.OK, mgr.start_job(body))
+                elif path == "/api/refresh":
+                    self._send_json(HTTPStatus.OK, mgr.refresh_workspace(body))
+                elif path == "/api/prefs":
+                    self._send_json(HTTPStatus.OK, mgr.save_prefs(body))
+                elif path == "/api/stop":
+                    self._send_json(HTTPStatus.OK, mgr.stop_job())
+                elif path == "/api/vlm/probe":
+                    self._send_json(HTTPStatus.OK, mgr.probe_vlm(
+                        str(body.get("url", "")),
+                        str(body.get("model", "")),
+                        body.get("vlm_opts") if isinstance(body.get("vlm_opts"), dict) else None,
+                    ))
+                elif path == "/api/stamp/upload":
+                    self._send_json(HTTPStatus.OK, mgr.upload_stamp(str(body.get("file", "")), str(body.get("data_b64", ""))))
+                elif path == "/api/stamp/delete":
+                    self._send_json(HTTPStatus.OK, mgr.delete_stamp(str(body.get("file", ""))))
+                elif path == "/api/stamp/discover":
+                    self._send_json(HTTPStatus.OK, mgr.start_discover(body))
+                elif path == "/api/launch_fix_gui":
+                    self._send_json(HTTPStatus.OK, mgr.launch_fix_gui())
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+            except Exception as e:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(e)})
+
+    return Handler
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="多文案半透明水印批量去除网页工作台 v1.0")
+    p.add_argument("--port", type=int, default=8766, help="本地服务端口（默认 8766；传 0 自动选择空闲端口）")
+    p.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    args = p.parse_args()
+
+    mgr = BatchManager(Path.cwd())
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(mgr))
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/"
+    print(f"[批量工作台已启动] {url}  （按 Ctrl+C 停止）", flush=True)
+    if not args.no_browser:
+        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[已停止] 退出批量工作台。")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

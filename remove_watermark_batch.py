@@ -45,9 +45,16 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import gc
 import glob
+import json
 import platform
+import re
 import shutil
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -431,10 +438,11 @@ def compute_masked_ncc_map(
 
     min_n = float(tw * th) * min_overlap_frac
     min_e = float(np.sum(t_energy)) * min_energy_frac
-    ok = (n >= min_n) & (sum_e >= min_e) & (denom > 1e-4)
+    # 屏蔽低方差平坦边缘区域（std < 2.0）并对 float32 误差导致的越界值做 [-1, 1] 截断
+    ok = (n >= min_n) & (sum_e >= min_e) & (var_i >= n_safe * 4.0) & (denom > 1e-4)
 
     ncc = np.full(n.shape, -1.0, dtype=np.float32)
-    ncc[ok] = cov[ok] / denom[ok]
+    ncc[ok] = np.clip(cov[ok] / denom[ok], -1.0, 1.0)
     return ncc
 
 
@@ -464,8 +472,13 @@ def find_watermarks_stamp(
     else:
         core_src = stamp
 
-    min_tpl_w = max(32, int(round(W * 0.045)))
-    min_tpl_h = max(16, int(round(H * 0.015)))
+    # 稀疏模板保留按图宽的比例下限以防缩小后误中锁屏 UI；密集实心角标在大图（4K/5K）里占比可低至 2%，放宽到绝对像素下限
+    if use_core:
+        min_tpl_w = max(32, int(round(W * 0.045)))
+        min_tpl_h = max(16, int(round(H * 0.015)))
+    else:
+        min_tpl_w = max(48, int(round(W * 0.015)))
+        min_tpl_h = max(24, int(round(H * 0.008)))
 
     def make_match_tpl(scale: float, da: float) -> Optional[np.ndarray]:
         fnw, fnh = max(8, int(round(sw * scale))), max(8, int(round(sh * scale)))
@@ -550,8 +563,64 @@ def find_watermarks_stamp(
                 if sc > best_info[0]:
                     best_info = (sc, s, da, loc, (tpl.shape[1], tpl.shape[0]))
 
-    # 粗扫得分太低时直接跳过精细网格，加速多模板排除
+    def scan_single_edge_hit() -> Optional[Hit]:
+        if use_core:
+            return None
+        probe_scales: List[float] = []
+        if stamp_obj.hint_scale is not None and min_scale <= stamp_obj.hint_scale <= max_scale:
+            probe_scales.append(float(stamp_obj.hint_scale))
+        if min_scale <= 1.0 <= max_scale and all(abs(p - 1.0) > 0.04 for p in probe_scales):
+            probe_scales.append(1.0)
+        edge_single_thr = max(0.65, thresh + 0.15)
+        best_edge: Optional[Hit] = None
+        for ps in probe_scales:
+            ftpl = make_full_tpl(ps, 0.0)
+            eth, etw = ftpl.shape
+            if eth >= H - 2 or etw >= W - 2 or etw < min_tpl_w or eth < min_tpl_h:
+                continue
+            esig = float(np.clip(eth * 0.14, 2.5, 10.0))
+            ehp = get_hp_cached(img_gray, esig, hp_cache)
+            etpl_hp = build_padded_hp(ftpl, sigma=esig)
+            pad_x = int(round(etw * 0.45))
+            pad_y = int(round(eth * 0.45))
+            strips = [
+                (0, min(H, eth + pad_y), 0, W, 0, 0),                            # top
+                (max(0, H - eth - pad_y), H, 0, W, 0, max(0, H - eth - pad_y)),  # bottom
+                (0, H, 0, min(W, etw + pad_x), 0, 0),                            # left
+                (0, H, max(0, W - etw - pad_x), W, max(0, W - etw - pad_x), 0),  # right
+            ]
+            for sy1, sy2, sx1, sx2, ox, oy in strips:
+                sub = ehp[sy1:sy2, sx1:sx2]
+                sh_s, sw_s = sub.shape
+                pt = pad_y if sy1 == 0 else 0
+                pb = pad_y if sy2 == H else 0
+                pl = pad_x if sx1 == 0 else 0
+                pr = pad_x if sx2 == W else 0
+                sub_pad = cv2.copyMakeBorder(sub, pt, pb, pl, pr, cv2.BORDER_CONSTANT, value=0.0)
+                vm = np.zeros(sub_pad.shape, dtype=np.float32)
+                vm[pt:pt + sh_s, pl:pl + sw_s] = 1.0
+                nmap = compute_masked_ncc_map(
+                    sub_pad, vm, ftpl, etpl_hp, min_overlap_frac=0.45, min_energy_frac=0.45
+                )
+                ix1, ix2 = pl + 1, pl + sw_s - etw - 1
+                iy1, iy2 = pt + 1, pt + sh_s - eth - 1
+                if ix2 > ix1 and iy2 > iy1:
+                    nmap[iy1:iy2, ix1:ix2] = -1.0
+                _, mx, _, loc = cv2.minMaxLoc(nmap)
+                if mx >= edge_single_thr:
+                    fx = int(ox + loc[0] - pl)
+                    fy = int(oy + loc[1] - pt)
+                    if best_edge is None or mx > best_edge[0]:
+                        best_edge = (float(mx), fx, fy, ftpl, ps, 0.0, "edge")
+        return best_edge
+
+    # 粗扫得分太低时，先试一次四边窄带贴边角标扫描（捕获如底部露出画幅外 7px 的单个角标）
     if best_info[0] < thresh - 0.08:
+        be = scan_single_edge_hit()
+        if be is not None:
+            if be[0] > best_info[0]:
+                best_info = (be[0], be[4], 0.0, (be[1], be[2]), (be[3].shape[1], be[3].shape[0]))
+            return [be], best_info
         return [], best_info
 
     # 5) 先在最优 (scale, angle) 附近锁定全局最佳缩放/角度，再收集全部命中
@@ -599,6 +668,14 @@ def find_watermarks_stamp(
                 break
         if not verified_full:
             return [], best_info
+
+    # 若画面内 0 命中且模板非稀疏，快速扫描四条边缘窄带以捕获贴边/轻微截断的单个角标
+    if not hits and not use_core:
+        be = scan_single_edge_hit()
+        if be is not None:
+            hits = [be]
+            if be[0] > best_info[0]:
+                best_info = (be[0], be[4], 0.0, (be[1], be[2]), (be[3].shape[1], be[3].shape[0]))
 
     return hits, best_info
 
@@ -944,10 +1021,11 @@ def refine_and_unblend_patch(
     mask_thr: float = 0.13,
     dilate_iter: int = 2,
     close_k: int = 3,
+    roi_pad: int = 4,
 ) -> Tuple[bool, Optional[np.ndarray], np.ndarray, float]:
     H, W = img_bgr.shape[:2]
     th, tw = tpl.shape
-    pad = 4
+    pad = max(4, int(roi_pad))
     rx1, ry1 = max(0, x - pad), max(0, y - pad)
     rx2, ry2 = min(W, x + tw + pad), min(H, y + th + pad)
     if rx2 <= rx1 or ry2 <= ry1:
@@ -990,6 +1068,13 @@ def refine_and_unblend_patch(
     if close_k > 1:
         ck = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k))
         raw_m = cv2.morphologyEx(raw_m, cv2.MORPH_CLOSE, ck)
+        # 高密度实心块角标：使用凸包填平字缝与锯齿边缘，避免 LaMa 在字轮廓的明暗边上残留杂色斑点
+        if close_k >= 9:
+            pts = cv2.findNonZero(raw_m)
+            if pts is not None and len(pts) >= 3:
+                hull = cv2.convexHull(pts)
+                raw_m = np.zeros_like(raw_m)
+                cv2.fillConvexPoly(raw_m, hull, 255)
     if dilate_iter > 0:
         dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         stroke_mask = cv2.dilate(raw_m, dk, iterations=dilate_iter)
@@ -1034,6 +1119,41 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
     if int(np.count_nonzero(mask_u8)) == 0 or method == "none":
         return img_bgr
     H, W = img_bgr.shape[:2]
+
+    # 对大图上的局部水印（如 12MP 图里的单个角标），裁出 1:1 局部块送入 LaMa，速度快 50 倍且画质远好于整图推理
+    ys, xs = np.where(mask_u8 > 0)
+    x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    context_pad, min_crop, edge_pad = 192, 512, 32
+    cx1 = max(0, x1 - context_pad)
+    cy1 = max(0, y1 - context_pad)
+    cx2 = min(W, x2 + context_pad)
+    cy2 = min(H, y2 + context_pad)
+    cw, ch = cx2 - cx1, cy2 - cy1
+    if cw < min_crop and W > cw:
+        tw = min(min_crop, W)
+        cx1 = max(0, min(W - tw, cx1 - (tw - cw) // 2))
+        cx2 = cx1 + tw
+    if ch < min_crop and H > ch:
+        th = min(min_crop, H)
+        cy1 = max(0, min(H - th, cy1 - (th - ch) // 2))
+        cy2 = cy1 + th
+
+    # 若裁剪面积接近整图，直接使用整图坐标
+    crop_img = img_bgr[cy1:cy2, cx1:cx2]
+    crop_mask = mask_u8[cy1:cy2, cx1:cx2]
+    crop_h, crop_w = crop_img.shape[:2]
+
+    pt = edge_pad if (cy1 == 0 and np.any(crop_mask[0, :] > 0)) else 0
+    pb = edge_pad if (cy2 == H and np.any(crop_mask[-1, :] > 0)) else 0
+    pl = edge_pad if (cx1 == 0 and np.any(crop_mask[:, 0] > 0)) else 0
+    pr = edge_pad if (cx2 == W and np.any(crop_mask[:, -1] > 0)) else 0
+    if pt or pb or pl or pr:
+        work_img = cv2.copyMakeBorder(crop_img, pt, pb, pl, pr, cv2.BORDER_REPLICATE)
+        work_mask = cv2.copyMakeBorder(crop_mask, pt, pb, pl, pr, cv2.BORDER_REPLICATE)
+    else:
+        work_img, work_mask = crop_img, crop_mask
+
+    repaired_crop = None
     if method == "lama":
         try:
             if lama_box[0] is None:
@@ -1041,23 +1161,29 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
                 lama_box[0] = SimpleLama()
                 print("[修复] 已加载 SimpleLama 模型（整批复用）")
             # 使用 BORDER_REPLICATE 对齐到 8 的倍数，防止 SimpleLama 补黑边以及输出尺寸变化
-            pad_h = (8 - (H % 8)) % 8
-            pad_w = (8 - (W % 8)) % 8
+            pad_h = (8 - (work_img.shape[0] % 8)) % 8
+            pad_w = (8 - (work_img.shape[1] % 8)) % 8
             if pad_h or pad_w:
-                img_in = cv2.copyMakeBorder(img_bgr, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
-                mask_in = cv2.copyMakeBorder(mask_u8, 0, pad_h, 0, pad_w, cv2.BORDER_CONSTANT, value=0)
+                img_in = cv2.copyMakeBorder(work_img, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
+                mask_in = cv2.copyMakeBorder(work_mask, 0, pad_h, 0, pad_w, cv2.BORDER_CONSTANT, value=0)
             else:
-                img_in, mask_in = img_bgr, mask_u8
+                img_in, mask_in = work_img, work_mask
             pil_i = Image.fromarray(cv2.cvtColor(img_in, cv2.COLOR_BGR2RGB))
             pil_m = Image.fromarray(mask_in).convert("L")
-            res_bgr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)[:H, :W]
-            out = img_bgr.copy()
-            m_bool = mask_u8 > 0
-            out[m_bool] = res_bgr[m_bool]
-            return out
+            res_bgr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)
+            repaired_crop = res_bgr[pt:pt + crop_h, pl:pl + crop_w]
         except Exception as e:
             print(f"[提示] LaMa 不可用 ({e})，自动改用 Telea。")
-    return cv2.inpaint(img_bgr, mask_u8, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
+
+    if repaired_crop is None:
+        tmp_rep = cv2.inpaint(work_img, work_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
+        repaired_crop = tmp_rep[pt:pt + crop_h, pl:pl + crop_w]
+
+    out = img_bgr.copy()
+    sub_out = out[cy1:cy2, cx1:cx2]
+    m_bool = crop_mask > 0
+    sub_out[m_bool] = repaired_crop[m_bool]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1095,13 +1221,19 @@ def parse_texts_arg(raw_texts: Optional[str]) -> List[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def _natural_sort_key(p: Path) -> List[object]:
+    """自然数字排序：(1) < (2) < ... < (9) < (10) < (11) < ... < (100)，与 Windows 资源管理器一致。"""
+    s = str(p).lower()
+    return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", s)]
+
+
 def collect_images(input_path: Path, exclude_dirs: Sequence[Path]) -> List[Path]:
     if input_path.is_file():
         return [input_path]
     if not input_path.is_dir():
         return []
     imgs: List[Path] = []
-    for p in sorted(input_path.rglob("*")):
+    for p in sorted(input_path.rglob("*"), key=_natural_sort_key):
         if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
             continue
         if any(is_inside_dir(p, ex) for ex in exclude_dirs):
@@ -1139,7 +1271,19 @@ def select_candidates_for_image(
             break
 
     def is_reliable(c: MatchCandidate) -> bool:
-        return bool(c.hits) and (len(c.hits) >= 2 or c.best_info[0] >= min_single_ncc)
+        if not c.hits:
+            return False
+        if len(c.hits) >= 2:
+            return True
+        # 密集单角标（占满框的多行文字，无稀疏长虚线）放宽单处命中阈值，避免局部被遮挡时漏掉
+        is_dense_logo = (
+            c.kind == "stamp"
+            and c.stamp_obj is not None
+            and c.stamp_obj.core_bbox is None
+            and c.stamp_obj.fill_ratio >= 0.15
+        )
+        req_ncc = max(0.55, args.thresh + 0.10) if is_dense_logo else min_single_ncc
+        return c.best_info[0] >= req_ncc
 
     reliable = [c for c in evaluated if is_reliable(c)]
 
@@ -1171,6 +1315,635 @@ def select_candidates_for_image(
     return [winner], overall_best
 
 
+# ---------------------------------------------------------------------------
+# 可选 VLM 辅助定位与验收闭环（兼容 Basalt / OpenAI Chat Completions 接口）
+# ---------------------------------------------------------------------------
+
+def _encode_image_b64(img_bgr: np.ndarray, max_side: int = 1600, quality: int = 90, img_format: str = "jpg") -> Tuple[str, str]:
+    h, w = img_bgr.shape[:2]
+    if max_side > 0 and max(h, w) > max_side:
+        s = max_side / float(max(h, w))
+        work = cv2.resize(img_bgr, (max(1, int(round(w * s))), max(1, int(round(h * s)))), interpolation=cv2.INTER_AREA)
+    else:
+        work = img_bgr
+    fmt = (img_format or "jpg").strip().lower()
+    if fmt == "png":
+        ok, buf = cv2.imencode(".png", work)
+        if not ok:
+            raise RuntimeError("PNG 编码失败")
+        return base64.b64encode(buf.tobytes()).decode("ascii"), "image/png"
+    q = max(1, min(100, int(quality)))
+    ok, buf = cv2.imencode(".jpg", work, [cv2.IMWRITE_JPEG_QUALITY, q])
+    if not ok:
+        raise RuntimeError("JPEG 编码失败")
+    return base64.b64encode(buf.tobytes()).decode("ascii"), "image/jpeg"
+
+
+def _encode_jpeg_b64(img_bgr: np.ndarray, max_side: int = 1600, quality: int = 90) -> str:
+    b64, _ = _encode_image_b64(img_bgr, max_side=max_side, quality=quality, img_format="jpg")
+    return b64
+
+
+def _extract_json_obj(text: str) -> Optional[Dict[str, object]]:
+    s = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    m = re.search(r"\{.*\}", s, flags=re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def build_vlm_payload(
+    model: str,
+    messages: List[Dict[str, object]],
+    max_tokens: int = 1024,
+    temperature: float = 0.0,
+    think_mode: str = "auto",
+    think_budget: Optional[int] = None,
+    extra_json: Optional[object] = None,
+) -> Dict[str, object]:
+    """构建兼容 OpenAI / llama.cpp / Basalt / vLLM 的 VLM 请求体，支持思考预算与自定义参数。"""
+    payload: Dict[str, object] = {
+        "model": model,
+        "temperature": float(temperature),
+        "max_tokens": int(max_tokens),
+        "messages": messages,
+    }
+    tm = (think_mode or "auto").strip().lower()
+    if think_budget is not None:
+        tb = int(think_budget)
+        if tb >= 0:
+            payload["reasoning_budget"] = tb
+        if tb == 0 and tm == "auto":
+            tm = "off"
+    if tm == "off":
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload.setdefault("reasoning_budget", 0)
+    elif tm == "on":
+        payload["chat_template_kwargs"] = {"enable_thinking": True}
+    if extra_json:
+        if isinstance(extra_json, str):
+            raw = extra_json.strip()
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict):
+                        payload.update(parsed)
+                except json.JSONDecodeError as e:
+                    print(f"  [VLM extra_json 解析失败，已忽略] {e}")
+        elif isinstance(extra_json, dict):
+            payload.update(extra_json)
+    return payload
+
+
+_VLM_COOLDOWN_UNTIL = 0.0
+_VLM_COOLDOWN_MSG_PRINTED = False
+
+
+def _enhance_for_vlm_detection(img_bgr: np.ndarray) -> np.ndarray:
+    """局部自适应对比度增强（CLAHE + 轻锐化），仅用于让极浅低对比水印在 VLM 眼中显形（修补仍用原图）。"""
+    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+    l_enh = clahe.apply(l_ch)
+    out = cv2.cvtColor(cv2.merge([l_enh, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+    blur = cv2.GaussianBlur(out, (0, 0), 1.2)
+    return cv2.addWeighted(out, 1.35, blur, -0.35, 0)
+
+
+def _free_mem_if_needed(hp_cache: Optional[Dict[float, np.ndarray]] = None, img_shape: Tuple[int, ...] = ()) -> None:
+    if hp_cache is not None:
+        hp_cache.clear()
+    if img_shape and max(img_shape[:2]) >= 1800:
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def vlm_chat_json(
+    url: str,
+    model: str,
+    prompt: str,
+    img_bgr: np.ndarray,
+    max_side: int = 1600,
+    timeout: float = 60.0,
+    max_tokens: int = 1024,
+    vlm_opts: Optional[Dict[str, object]] = None,
+) -> Optional[Dict[str, object]]:
+    global _VLM_COOLDOWN_UNTIL, _VLM_COOLDOWN_MSG_PRINTED
+    now = time.time()
+    if now < _VLM_COOLDOWN_UNTIL:
+        return None
+    _VLM_COOLDOWN_MSG_PRINTED = False
+
+    opts = vlm_opts or {}
+    eff_max_tokens = int(opts.get("max_tokens", max_tokens) or max_tokens)
+    eff_temp = float(opts.get("temperature", 0.0) or 0.0)
+    eff_think_mode = str(opts.get("think_mode", "auto") or "auto")
+    raw_tb = opts.get("think_budget", None)
+    eff_tb: Optional[int] = None
+    if raw_tb not in (None, "", -1, "-1"):
+        try:
+            eff_tb = int(raw_tb)
+        except (TypeError, ValueError):
+            eff_tb = None
+    eff_extra = opts.get("extra_json", None)
+    eff_fmt = str(opts.get("img_format", "jpg") or "jpg").strip().lower()
+    eff_quality = int(opts.get("img_quality", 90) or 90)
+
+    b64, mime = _encode_image_b64(img_bgr, max_side=max_side, quality=eff_quality, img_format=eff_fmt)
+    messages: List[Dict[str, object]] = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ],
+        }
+    ]
+    payload = build_vlm_payload(
+        model=model,
+        messages=messages,
+        max_tokens=eff_max_tokens,
+        temperature=eff_temp,
+        think_mode=eff_think_mode,
+        think_budget=eff_tb,
+        extra_json=eff_extra,
+    )
+    body = json.dumps(payload).encode("utf-8")
+    for attempt in range(2):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            content = data["choices"][0]["message"]["content"]
+            if isinstance(content, list):
+                content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+            return _extract_json_obj(str(content))
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            if any(k in err_body.lower() for k in ("ram low", "low memory", "oom", "out of memory")):
+                _VLM_COOLDOWN_UNTIL = time.time() + 12.0
+                if not _VLM_COOLDOWN_MSG_PRINTED:
+                    _VLM_COOLDOWN_MSG_PRINTED = True
+                    print("  [VLM 内存不足冷却 12s] 建议调低服务端 --resident-budget-gib 或在网页端关闭思考模式/调小最长边")
+                return None
+            if e.code >= 500 and attempt == 0:
+                time.sleep(0.5)
+                continue
+            print(f"  [VLM 调用失败] {e}")
+            return None
+        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as e:
+            if attempt == 0 and isinstance(e, TimeoutError):
+                continue
+            if "10061" in str(e) or "Connection refused" in str(e):
+                _VLM_COOLDOWN_UNTIL = time.time() + 10.0
+            print(f"  [VLM 调用失败] {e}")
+            return None
+    return None
+
+
+def _parse_norm_boxes(raw_boxes: object, W: int, H: int, max_area_ratio: float = 0.35) -> List[Tuple[int, int, int, int]]:
+    out: List[Tuple[int, int, int, int]] = []
+    if not isinstance(raw_boxes, list):
+        return out
+    for b in raw_boxes:
+        if not isinstance(b, (list, tuple)) or len(b) != 4:
+            continue
+        try:
+            nx1, ny1, nx2, ny2 = [float(v) for v in b]
+        except (TypeError, ValueError):
+            continue
+        x1 = int(round(np.clip(min(nx1, nx2), 0.0, 1000.0) / 1000.0 * W))
+        y1 = int(round(np.clip(min(ny1, ny2), 0.0, 1000.0) / 1000.0 * H))
+        x2 = int(round(np.clip(max(nx1, nx2), 0.0, 1000.0) / 1000.0 * W))
+        y2 = int(round(np.clip(max(ny1, ny2), 0.0, 1000.0) / 1000.0 * H))
+        bw, bh = x2 - x1, y2 - y1
+        if bw < 8 or bh < 8:
+            continue
+        if bw * bh > max_area_ratio * W * H:
+            continue
+        out.append((x1, y1, x2, y2))
+    return out
+
+
+def build_vlm_stroke_mask(
+    img_bgr: np.ndarray,
+    box: Tuple[int, int, int, int],
+    pad: int = 8,
+    dilate_px: int = 3,
+) -> np.ndarray:
+    """
+    在 VLM 检测框内提取「逐笔画」修补掩膜，避免把整块实心大矩形塞给 LaMa 导致边缘/纹理糊成灰雾。
+    - 优先用有符号高通 + 白顶帽抓浅色/半透明白字；若前景过少则尝试黑顶帽抓深色半透明字；
+    - 仅当框内几乎提取不到任何笔画（极浅无轮廓水印）时，才回退为紧贴的小矩形。
+    """
+    H, W = img_bgr.shape[:2]
+    eff_pad = max(2, min(int(pad), 10))
+    x1 = max(0, int(box[0]) - eff_pad)
+    y1 = max(0, int(box[1]) - eff_pad)
+    x2 = min(W, int(box[2]) + eff_pad)
+    y2 = min(H, int(box[3]) + eff_pad)
+    full = np.zeros((H, W), dtype=np.uint8)
+    crop = img_bgr[y1:y2, x1:x2]
+    ch, cw = crop.shape[:2]
+    if ch < 8 or cw < 8:
+        return full
+
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    blur = cv2.GaussianBlur(gray, (0, 0), 5.0)
+    hp = gray - blur
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    th = cv2.morphologyEx(gray.astype(np.uint8), cv2.MORPH_TOPHAT, k).astype(np.float32)
+    pos_sig = np.maximum(hp, th * 0.75)
+
+    def _binarize(sig_pos: np.ndarray) -> np.ndarray:
+        vals = sig_pos[sig_pos > 1.5]
+        if vals.size < 40:
+            return np.zeros((ch, cw), dtype=np.uint8)
+        thr = max(5.5, float(np.percentile(vals, 42.0)) * 0.80)
+        m = (sig_pos >= thr).astype(np.uint8) * 255
+        n_lbl, lbl, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+        clean = np.zeros_like(m)
+        for i in range(1, n_lbl):
+            if int(stats[i, cv2.CC_STAT_AREA]) >= 5:
+                clean[lbl == i] = 255
+        return clean
+
+    clean = _binarize(pos_sig)
+    ratio = float((clean > 0).mean())
+    if ratio < 0.06:
+        bh = cv2.morphologyEx(gray.astype(np.uint8), cv2.MORPH_BLACKHAT, k).astype(np.float32)
+        neg_sig = np.maximum(-hp, bh * 0.75)
+        dclean = _binarize(neg_sig)
+        if float((dclean > 0).mean()) > ratio:
+            clean = dclean
+            ratio = float((clean > 0).mean())
+
+    if ratio < 0.04:
+        clean = np.full((ch, cw), 255, dtype=np.uint8)
+    elif dilate_px > 0:
+        dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_px * 2 + 1, dilate_px * 2 + 1))
+        clean = cv2.dilate(clean, dk, iterations=1)
+
+    full[y1:y2, x1:x2] = clean
+    return full
+
+
+def _parse_vlm_overlay_items(
+    obj: Optional[Dict[str, object]], W: int, H: int, max_area_ratio: float = 0.50
+) -> List[Tuple[Tuple[int, int, int, int], str]]:
+    """解析新版 items:[{text, box}] 或旧版 boxes:[[...]]，返回 [((x1,y1,x2,y2), text), ...]。"""
+    if not obj or not obj.get("found"):
+        return []
+    out: List[Tuple[Tuple[int, int, int, int], str]] = []
+    items = obj.get("items")
+    if isinstance(items, list):
+        for it in items:
+            if not isinstance(it, dict) or it.get("box") is None:
+                continue
+            parsed = _parse_norm_boxes([it.get("box")], W, H, max_area_ratio=max_area_ratio)
+            if parsed:
+                out.append((parsed[0], str(it.get("text", "") or "").strip()))
+    if isinstance(obj.get("boxes"), list):
+        for bx in _parse_norm_boxes(obj["boxes"], W, H, max_area_ratio=max_area_ratio):
+            out.append((bx, ""))
+    return out
+
+
+def _parse_vlm_overlay_boxes(obj: Optional[Dict[str, object]], W: int, H: int, max_area_ratio: float = 0.50) -> List[Tuple[int, int, int, int]]:
+    """同时兼容新版 items:[{text, box}] 与旧版 boxes:[[...]] 格式。"""
+    return [b for b, _ in _parse_vlm_overlay_items(obj, W, H, max_area_ratio=max_area_ratio)]
+
+
+def try_save_vlm_stamps(
+    img_bgr: np.ndarray,
+    labeled_boxes: Sequence[Tuple[Tuple[int, int, int, int], str]],
+    stamps_dir: Path,
+    stamps_list: List[StampTemplate],
+    dup_cc: float = 0.80,
+    log_cb=None,
+) -> List[str]:
+    """
+    安全地将 VLM 检出的干净新水印自动提取为透明 RGBA 模板并存入 stamps/：
+      - 严格质量门禁：仅提取外圈背景平整且高对比度的样本（拒绝花背景灰雾块）；
+      - 自动去重：与 stamps/ 已有模板全图比对（cc >= dup_cc 跳过）；
+      - 热加载：新模板立刻追加到 stamps_list，后续图片可直接走高速 OpenCV 匹配。
+    """
+    def _log(msg: str) -> None:
+        if log_cb is not None:
+            log_cb(msg)
+        else:
+            print(msg, flush=True)
+
+    try:
+        import auto_discover_stamps as ads
+    except Exception as e:
+        _log(f"  [自动存模板跳过] 无法导入 auto_discover_stamps: {e}")
+        return []
+
+    H, W = img_bgr.shape[:2]
+    saved_names: List[str] = []
+    stamps_dir.mkdir(parents=True, exist_ok=True)
+    for (bx1, by1, bx2, by2), raw_text in labeled_boxes:
+        bw, bh = bx2 - bx1, by2 - by1
+        if bw < 36 or bh < 20 or (bw * bh) > 0.12 * W * H:
+            continue
+        pad = max(12, int(round(min(bw, bh) * 0.18)))
+        px1, py1 = max(0, bx1 - pad), max(0, by1 - pad)
+        px2, py2 = min(W, bx2 + pad), min(H, by2 + pad)
+        crop = img_bgr[py1:py2, px1:px2]
+        if crop.shape[0] < 24 or crop.shape[1] < 36:
+            continue
+        bg_std, _, contrast, _ = ads.score_crop_bg(crop)
+        if contrast < 65.0 or bg_std > min(32.0, contrast * 0.25):
+            continue
+        rgba = ads.extract_clean_white_ramp(crop)
+        fill = float((rgba[:, :, 3] > 35).mean())
+        fg_px = int((rgba[:, :, 3] > 35).sum())
+        if rgba.shape[0] < 12 or rgba.shape[1] < 16 or fg_px < 40 or not (0.02 <= fill <= 0.55):
+            continue
+        dup = ads.match_existing_stamps(rgba, stamps_dir, dup_cc=dup_cc)
+        if dup is not None:
+            continue
+        slug = ads.normalize_slug(raw_text) if raw_text else "wm"
+        out_name = f"vlm_{slug}.png"
+        out_p = stamps_dir / out_name
+        suf = 2
+        while out_p.exists():
+            out_name = f"vlm_{slug}_{suf}.png"
+            out_p = stamps_dir / out_name
+            suf += 1
+        imwrite_unicode(out_p, rgba)
+        try:
+            st = load_stamp_template(out_p)
+            stamps_list.append(st)
+        except Exception as e:
+            _log(f"  [自动存模板警告] 已保存 {out_name} 但热加载失败: {e}")
+        _log(f"  [已自动沉淀模板] {out_name} ({rgba.shape[1]}x{rgba.shape[0]}, 占比={fill:.1%}, bg_std={bg_std:.1f})")
+        saved_names.append(out_name)
+    return saved_names
+
+
+def _vlm_detect_in_crop(
+    img_bgr: np.ndarray,
+    crop_box: Tuple[int, int, int, int],
+    url: str,
+    model: str,
+    timeout: float,
+    hint_names: Optional[Sequence[str]] = None,
+    max_side: int = 768,
+    vlm_opts: Optional[Dict[str, object]] = None,
+) -> List[Tuple[int, int, int, int]]:
+    rx1, ry1, rx2, ry2 = crop_box
+    crop = img_bgr[ry1:ry2, rx1:rx2]
+    ch, cw = crop.shape[:2]
+    if ch < 24 or cw < 24:
+        return []
+    hint_str = f" (examples: {', '.join(hint_names)})" if hint_names else ""
+    prompt = (
+        f"Find ALL digitally overlaid / embedded text added on top of this zoomed crop{hint_str}, "
+        "including faint watermarks, URLs, social handles (@name, QQ, Weibo, Twitter, OnlyFans), promo notices, "
+        "wide horizontal banners, edge-clipped text, and small flat icons attached to overlaid text. "
+        "EXCLUDE text physically printed on real scene objects (bedsheets, clothing, posters, packaging, toys). "
+        "Return boxes covering the ENTIRE visible overlaid text block from start to end. "
+        'Reply ONLY JSON: {"found": true/false, "boxes": [[x1, y1, x2, y2]]} '
+        "using integer normalized 0-1000 coordinates within this crop."
+    )
+    obj = vlm_chat_json(url, model, prompt, crop, max_side=max_side, timeout=timeout, vlm_opts=vlm_opts)
+    if not obj or not obj.get("found"):
+        return []
+    local_boxes = _parse_vlm_overlay_boxes(obj, cw, ch, max_area_ratio=0.90)
+    return [(rx1 + bx1, ry1 + by1, rx1 + bx2, ry1 + by2) for bx1, by1, bx2, by2 in local_boxes]
+
+
+def _vlm_expand_if_touching(
+    img_bgr: np.ndarray,
+    init_crop: Tuple[int, int, int, int],
+    init_boxes: List[Tuple[int, int, int, int]],
+    url: str,
+    model: str,
+    timeout: float,
+    hint_names: Optional[Sequence[str]] = None,
+    max_rounds: int = 3,
+    vlm_opts: Optional[Dict[str, object]] = None,
+) -> List[Tuple[int, int, int, int]]:
+    """
+    若 VLM 检出的水印框贴近局部裁块内部边缘（说明很可能被裁块截断，如宽横幅/长域名），
+    自动朝贴边方向倍增扩窗重扫（最多 max_rounds 轮），直到框四周留出安全边距或到达原图边界。
+    """
+    H, W = img_bgr.shape[:2]
+    rx1, ry1, rx2, ry2 = init_crop
+    boxes = init_boxes
+    for round_i in range(max_rounds):
+        if not boxes:
+            break
+        cw, ch = max(1, rx2 - rx1), max(1, ry2 - ry1)
+        ux1 = min(b[0] for b in boxes)
+        uy1 = min(b[1] for b in boxes)
+        ux2 = max(b[2] for b in boxes)
+        uy2 = max(b[3] for b in boxes)
+        mx = max(18, int(round(cw * 0.08)))
+        my = max(16, int(round(ch * 0.08)))
+
+        touch_l = (rx1 > 0) and ((ux1 - rx1) <= mx)
+        touch_r = (rx2 < W) and ((rx2 - ux2) <= mx)
+        touch_t = (ry1 > 0) and ((uy1 - ry1) <= my)
+        touch_b = (ry2 < H) and ((ry2 - uy2) <= my)
+        if not (touch_l or touch_r or touch_t or touch_b):
+            break
+
+        # 首轮按裁块/原图宽度的显著比例扩窗；后续若仍贴边则直接拉到原图边界
+        step_x = W if round_i >= 1 else max(int(round(cw * 1.6)), int(round(W * 0.35)))
+        step_y = H if round_i >= 1 else max(int(round(ch * 1.2)), int(round(H * 0.16)))
+        nx1 = max(0, rx1 - step_x) if touch_l else rx1
+        nx2 = min(W, rx2 + step_x) if touch_r else rx2
+        ny1 = max(0, ry1 - step_y) if touch_t else ry1
+        ny2 = min(H, ry2 + step_y) if touch_b else ry2
+        # 水平扩窗时顺便给垂直方向留点缓冲，防止斜排文字上下轻微出界
+        if touch_l or touch_r:
+            pad_v = max(24, int(round((uy2 - uy1) * 0.35)))
+            ny1 = max(0, min(ny1, uy1 - pad_v))
+            ny2 = min(H, max(ny2, uy2 + pad_v))
+        if (nx1, ny1, nx2, ny2) == (rx1, ry1, rx2, ry2):
+            break
+
+        # 若扩窗后变成宽横幅，围绕检测到的水印纵带收紧无效空白高度以保持文字清晰度
+        if (nx2 - nx1) > max(768, 2 * (ny2 - ny1)):
+            bh = max(48, uy2 - uy1)
+            band_pad = max(90, int(round(bh * 1.1)))
+            if not touch_t:
+                ny1 = max(ny1, uy1 - band_pad)
+            if not touch_b:
+                ny2 = min(ny2, uy2 + band_pad)
+
+        rx1, ry1, rx2, ry2 = nx1, ny1, nx2, ny2
+        eff_max_side = 1280 if max(rx2 - rx1, ry2 - ry1) > 768 else 768
+        new_boxes = _vlm_detect_in_crop(
+            img_bgr, (rx1, ry1, rx2, ry2), url, model, timeout, hint_names, max_side=eff_max_side, vlm_opts=vlm_opts
+        )
+        if not new_boxes:
+            # 扩窗失败/漏检时保留上一轮有效框，不丢失命中
+            break
+        # 仅当新框确实覆盖了更多面积或更多位置时采纳
+        old_area = (ux2 - ux1) * (uy2 - uy1)
+        nx_u1 = min(b[0] for b in new_boxes)
+        ny_u1 = min(b[1] for b in new_boxes)
+        nx_u2 = max(b[2] for b in new_boxes)
+        ny_u2 = max(b[3] for b in new_boxes)
+        new_area = (nx_u2 - nx_u1) * (ny_u2 - ny_u1)
+        if new_area >= old_area * 0.85:
+            boxes = new_boxes
+        else:
+            break
+    return boxes
+
+
+def vlm_detect_watermarks_labeled(
+    img_bgr: np.ndarray,
+    url: str,
+    model: str,
+    max_side: int = 1600,
+    timeout: float = 60.0,
+    hint_names: Optional[Sequence[str]] = None,
+    candidate_box: Optional[Tuple[int, int, int, int]] = None,
+    vlm_opts: Optional[Dict[str, object]] = None,
+) -> List[Tuple[Tuple[int, int, int, int], str]]:
+    """与 vlm_detect_watermarks 相同，但保留 VLM 返回的短文本标签，供自动沉淀新模板命名。"""
+    H, W = img_bgr.shape[:2]
+
+    def clamp_box(x1: int, y1: int, x2: int, y2: int) -> Tuple[int, int, int, int]:
+        return max(0, x1), max(0, y1), min(W, x2), min(H, y2)
+
+    hint_str = f" (known templates: {', '.join(hint_names)})" if hint_names else ""
+    prompt = (
+        f"Find ALL digitally overlaid / embedded text added on top of this photo{hint_str}, including: "
+        "very faint low-contrast semi-transparent watermarks, tiled/repeated watermark grids, "
+        "large translucent horizontal/diagonal banners across the top/middle/bottom, URLs/domains, "
+        "social media handles (@name, Weibo, Twitter, QQ, OnlyFans), account numbers, promo/copyright notices, "
+        "captions, and small flat icons/hearts attached directly to overlaid text. "
+        "Look carefully even where text barely differs from the background brightness. "
+        "EXCLUDE text or logos that physically belong to the real photographed scene "
+        "(for example: text printed on bedsheets, clothes, posters, walls, plush toys, or product packaging). "
+        'Reply ONLY JSON: {"found": true/false, "items": [{"text": "short label", "box": [x1, y1, x2, y2]}]} '
+        "using integer normalized 0-1000 coordinates covering the ENTIRE text block (all lines included)."
+    )
+    obj = vlm_chat_json(url, model, prompt, img_bgr, max_side=max_side, timeout=timeout, max_tokens=1024, vlm_opts=vlm_opts)
+    full_items = _parse_vlm_overlay_items(obj, W, H, max_area_ratio=0.50)
+    if full_items:
+        return full_items
+
+    # 2) 低对比度兜底：若原图未检测到，用 CLAHE 增强版再扫一次（修补仍作用在原图上）
+    enh_bgr = _enhance_for_vlm_detection(img_bgr)
+    obj_enh = vlm_chat_json(url, model, prompt, enh_bgr, max_side=max_side, timeout=timeout, max_tokens=1024, vlm_opts=vlm_opts)
+    del enh_bgr
+    enh_items = _parse_vlm_overlay_items(obj_enh, W, H, max_area_ratio=0.50)
+    if enh_items:
+        return enh_items
+
+    if candidate_box is not None:
+        bx1, by1, bx2, by2 = candidate_box
+        cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
+        half = max(110, int(max(bx2 - bx1, by2 - by1) * 0.90))
+        cbox = clamp_box(cx - half, cy - half, cx + half, cy + half)
+        found = _vlm_detect_in_crop(img_bgr, cbox, url, model, timeout, hint_names, vlm_opts=vlm_opts)
+        if found:
+            return [(b, "") for b in _vlm_expand_if_touching(img_bgr, cbox, found, url, model, timeout, hint_names, vlm_opts=vlm_opts)]
+
+    cw = min(max(240, min(W, H) // 5), 320, W)
+    ch = min(max(220, min(W, H) // 5), 320, H)
+    corners = [
+        (0, 0, cw, ch),
+        (W - cw, 0, W, ch),
+        (0, H - ch, cw, H),
+        (W - cw, H - ch, W, H),
+    ]
+    for cbox in corners:
+        cc = clamp_box(*cbox)
+        found = _vlm_detect_in_crop(img_bgr, cc, url, model, timeout, hint_names, vlm_opts=vlm_opts)
+        if found:
+            return [(b, "") for b in _vlm_expand_if_touching(img_bgr, cc, found, url, model, timeout, hint_names, vlm_opts=vlm_opts)]
+    return []
+
+
+def vlm_detect_watermarks(
+    img_bgr: np.ndarray,
+    url: str,
+    model: str,
+    max_side: int = 1600,
+    timeout: float = 60.0,
+    hint_names: Optional[Sequence[str]] = None,
+    candidate_box: Optional[Tuple[int, int, int, int]] = None,
+    vlm_opts: Optional[Dict[str, object]] = None,
+) -> List[Tuple[int, int, int, int]]:
+    """
+    分阶段检测图中所有「后贴/叠加文字与水印」（排除实景物体原本印有的文字，如床单/衣服/海报 logo）：
+      1) 优先做一次全图叠加文字检测（一次调用即可同时命中中段 @账号、底部多行声明、宽横幅等）；
+      2) 若全图未发现（如 4K 大图里极小或半过曝角标），再回退到 OpenCV 候选框 + 四角高分紧裁块，
+         且任何命中框若贴近裁块内部边缘则自动扩窗重扫直到完整包住。
+    """
+    return [b for b, _ in vlm_detect_watermarks_labeled(
+        img_bgr, url, model, max_side=max_side, timeout=timeout,
+        hint_names=hint_names, candidate_box=candidate_box, vlm_opts=vlm_opts,
+    )]
+
+
+def vlm_verify_patch(
+    img_bgr: np.ndarray,
+    box: Tuple[int, int, int, int],
+    url: str,
+    model: str,
+    timeout: float = 60.0,
+    vlm_opts: Optional[Dict[str, object]] = None,
+) -> Tuple[bool, List[Tuple[int, int, int, int]]]:
+    """裁剪修补区域周围局部视图交由 VLM 验收，按框宽高比例自适应留白避免宽横幅被缩成小字。"""
+    H, W = img_bgr.shape[:2]
+    x1, y1, x2, y2 = box
+    bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+    pad_x = max(140, int(round(bw * 0.30)))
+    pad_y = max(110, int(round(bh * 0.90)))
+    rx1, ry1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+    rx2, ry2 = min(W, x2 + pad_x), min(H, y2 + pad_y)
+    crop = img_bgr[ry1:ry2, rx1:rx2]
+    ch, cw = crop.shape[:2]
+    if ch < 24 or cw < 24:
+        return True, []
+    prompt = (
+        "Inspect this cropped photo region after overlaid-text/watermark removal. "
+        "Is there ANY remaining digitally overlaid text, icon/heart sticker, or obvious messy smudge where overlaid text was? "
+        "Ignore real scene text physically printed on bedsheets, clothes, posters, or objects. "
+        'Reply with ONLY JSON: {"clean": true/false, "boxes": [[x1, y1, x2, y2]]} '
+        "using normalized 0-1000 coordinates within this crop for any residual spots (empty list if clean)."
+    )
+    eff_ms = 1280 if max(cw, ch) > 768 else 768
+    obj = vlm_chat_json(url, model, prompt, crop, max_side=eff_ms, timeout=timeout, vlm_opts=vlm_opts)
+    if not obj:
+        return True, []
+    if obj.get("clean", True):
+        return True, []
+    local_boxes = _parse_norm_boxes(obj.get("boxes"), cw, ch, max_area_ratio=0.75)
+    full_boxes = [(rx1 + bx1, ry1 + by1, rx1 + bx2, ry1 + by2) for bx1, by1, bx2, by2 in local_boxes]
+    if not full_boxes:
+        full_boxes = [box]
+    return False, full_boxes
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="多文案半透明白字水印批量去除工具 v3.0（目录隔离 + 自动选模板 + 自动跳过已完成）")
     p.add_argument("input", nargs="?", help="输入图片或文件夹（默认 ./input）")
@@ -1195,13 +1968,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-edge-scan", action="store_true", help="关闭非网格边缘扩边扫描")
     p.add_argument("--mask-thr", type=float, default=0.13, help="笔画修补掩膜阈值（默认 0.13，更小覆盖更多光晕）")
     p.add_argument("--dilate", type=int, default=2, help="笔画修补掩膜膨胀次数（默认 2）")
-    p.add_argument("--close-k", type=int, default=3, help="笔画修补掩膜闭运算核大小（默认 3，0 为关闭）")
+    p.add_argument("--close-k", type=int, default=-1, help="笔画修补掩膜闭运算核大小（默认 -1 自动：稀疏/细字=3，高密度实心块角标=15；0 为关闭）")
     p.add_argument("--alpha", type=float, default=None, help="auto 模式下手动锁定不透明度")
     p.add_argument("--mode", choices=["inpaint", "auto"], default="inpaint",
                    help="inpaint=统一窄笔画修补（搭配 lama 最稳，默认）；auto=先尝试带残差自检的逆混合")
     p.add_argument("--cleanup", choices=["lama", "telea", "none"], default="lama", help="修补后端（默认 lama）")
     p.add_argument("--overwrite", action="store_true", help="覆盖 output/ 里已存在的同名成品")
     p.add_argument("--copy-unmatched", action="store_true", help="将未匹配（无水印）的原图原样复制到 output/（保留原格式与字节）")
+    p.add_argument("--vlm-url", help="可选：兼容 OpenAI 的本地 VLM 接口地址（如 http://127.0.0.1:8080/v1/chat/completions），用于未匹配图兜底定位")
+    p.add_argument("--vlm-model", default="basalt-model", help="VLM 模型名（默认 basalt-model）")
+    p.add_argument("--vlm-max-side", type=int, default=1600, help="送入 VLM 定位的最大边长（默认 1600，0=不缩放原尺寸）")
+    p.add_argument("--vlm-img-format", choices=["jpg", "png"], default="jpg", help="送入 VLM 的图片编码格式（jpg 或 无损 png，默认 jpg）")
+    p.add_argument("--vlm-jpeg-quality", type=int, default=90, help="送入 VLM 的 JPEG 质量（默认 90，建议 90~95）")
+    p.add_argument("--vlm-pad", type=int, default=12, help="VLM 粗框外扩像素（默认 12）")
+    p.add_argument("--vlm-timeout", type=float, default=60.0, help="VLM 单次请求超时秒数（默认 60）")
+    p.add_argument("--vlm-max-tokens", type=int, default=1024, help="VLM 最大输出 token 数（默认 1024）")
+    p.add_argument("--vlm-temperature", type=float, default=0.0, help="VLM 采样温度（默认 0.0）")
+    p.add_argument("--vlm-think-mode", choices=["auto", "off", "on"], default="auto", help="VLM 思考开关：auto=跟随服务端 / off=关闭 / on=开启")
+    p.add_argument("--vlm-think-budget", type=int, default=-1, help="VLM 思考 token 预算（-1=不传，0=关闭思考，>0=上限 token 数）")
+    p.add_argument("--vlm-extra-json", default="", help="附加到 VLM 请求体的自定义 JSON 对象（如 '{\"top_p\":0.9}'）")
+    p.add_argument("--vlm-save-stamps", action="store_true", help="VLM 检出干净均匀底新水印时自动提取透明模板存入 stamps/ 并去重热加载")
+    p.add_argument("--vlm-verify", action="store_true", help="启用 VLM 修补后局部验收：发现残留自动外扩重试一次，仍残留写入 output/_review.txt")
     p.add_argument("--debug", action="store_true", help="在 debug/ 中输出标注框与模板提取图")
     return p
 
@@ -1259,8 +2046,14 @@ def main() -> int:
     same_dir_mode = (not in_path.is_file()) and (out_dir.resolve() == in_path.resolve())
     lama_box: List[object] = [None]
     skipped_cnt = 0
+    vlm_fallback_cnt = 0
+    vlm_retry_cnt = 0
+    review_records: List[str] = []
     matched_stats: Dict[str, int] = {}
     unmatched_records: List[Tuple[str, str]] = []
+    stamp_hint_names = [st.name for st in stamps]
+    if args.vlm_url:
+        print(f"[VLM] 已启用辅助模型: {args.vlm_model} @ {args.vlm_url} (verify={'ON' if args.vlm_verify else 'OFF'})")
 
     print(f"\n开始处理：共 {len(images)} 张图片 | 模板数：{len(stamps)} | 输出：{out_arg} | 模式：{args.mode}/{args.cleanup}\n")
 
@@ -1306,13 +2099,82 @@ def main() -> int:
             if best_overall is not None:
                 b_sc, b_val, b_ang, b_loc, b_wh = best_overall.best_info
                 diag = f"最高分={best_overall.label} NCC={b_sc:.3f} scale/fs={b_val:.2f} da={b_ang:+.1f}°"
-                if args.debug and b_sc > 0 and b_wh[0] > 0:
-                    vis_u = img.copy()
-                    cv2.rectangle(vis_u, b_loc, (b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]), (0, 255, 255), 2)
-                    cv2.putText(vis_u, f"best {best_overall.label} {b_sc:.2f}",
-                                (max(2, b_loc[0]), max(14, b_loc[1] - 4)),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1, cv2.LINE_AA)
-                    imwrite_unicode(dbg_path, vis_u)
+
+            # OpenCV 未命中时，可选调用 Basalt VLM 检测图中所有叠加文字
+            if args.vlm_url:
+                vlm_opts = {
+                    "max_tokens": args.vlm_max_tokens,
+                    "temperature": args.vlm_temperature,
+                    "think_mode": args.vlm_think_mode,
+                    "think_budget": args.vlm_think_budget,
+                    "extra_json": args.vlm_extra_json,
+                    "img_format": args.vlm_img_format,
+                    "img_quality": args.vlm_jpeg_quality,
+                }
+                cand_box = None
+                if best_overall is not None and best_overall.best_info[0] > 0.18 and best_overall.best_info[4][0] > 0:
+                    bl, bw = best_overall.best_info[3], best_overall.best_info[4]
+                    cand_box = (bl[0], bl[1], bl[0] + bw[0], bl[1] + bw[1])
+                vlm_items = vlm_detect_watermarks_labeled(
+                    img, args.vlm_url, args.vlm_model,
+                    max_side=args.vlm_max_side, timeout=args.vlm_timeout,
+                    hint_names=stamp_hint_names, candidate_box=cand_box, vlm_opts=vlm_opts,
+                )
+                vlm_boxes = [b for b, _ in vlm_items]
+                if vlm_boxes:
+                    if args.vlm_save_stamps:
+                        new_sts = try_save_vlm_stamps(img, vlm_items, stamps_dir, stamps)
+                        if new_sts:
+                            stamp_hint_names = [st.name for st in stamps]
+                    vlm_mask = np.zeros(gray.shape, dtype=np.uint8)
+                    vis_v = img.copy()
+                    padded_boxes: List[Tuple[int, int, int, int]] = []
+                    for bx1, by1, bx2, by2 in vlm_boxes:
+                        px1 = max(0, bx1 - args.vlm_pad)
+                        py1 = max(0, by1 - args.vlm_pad)
+                        px2 = min(W, bx2 + args.vlm_pad)
+                        py2 = min(H, by2 + args.vlm_pad)
+                        sm = build_vlm_stroke_mask(img, (bx1, by1, bx2, by2), pad=args.vlm_pad, dilate_px=3)
+                        vlm_mask = cv2.bitwise_or(vlm_mask, sm)
+                        padded_boxes.append((px1, py1, px2, py2))
+                        if args.debug:
+                            cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
+                            cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
+                    out_u8 = inpaint_region(img.copy(), vlm_mask, args.cleanup, lama_box)
+                    flagged = False
+                    if args.vlm_verify:
+                        for pb in padded_boxes:
+                            is_clean, res_boxes = vlm_verify_patch(out_u8, pb, args.vlm_url, args.vlm_model, args.vlm_timeout, vlm_opts=vlm_opts)
+                            if not is_clean:
+                                rmask = np.zeros(gray.shape, dtype=np.uint8)
+                                for rb in res_boxes:
+                                    # 复修也走逐笔画掩膜，避免越修越糊
+                                    rmask = cv2.bitwise_or(rmask, build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
+                                out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box)
+                                vlm_retry_cnt += 1
+                                still_ok, _ = vlm_verify_patch(out_u8, pb, args.vlm_url, args.vlm_model, args.vlm_timeout, vlm_opts=vlm_opts)
+                                if not still_ok:
+                                    flagged = True
+                    imwrite_unicode(out_path, out_u8)
+                    if args.debug:
+                        imwrite_unicode(dbg_path, vis_v)
+                    vlm_fallback_cnt += 1
+                    matched_stats["VLM"] = matched_stats.get("VLM", 0) + 1
+                    note = " [待复核]" if flagged else ""
+                    if flagged:
+                        review_records.append(rel_key)
+                    print(f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | 框数={len(padded_boxes)}{note} | ({diag}) -> {out_path}")
+                    _free_mem_if_needed(hp_cache, img.shape)
+                    continue
+
+            if best_overall is not None and args.debug and b_sc > 0 and b_wh[0] > 0:
+                vis_u = img.copy()
+                cv2.rectangle(vis_u, b_loc, (b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]), (0, 255, 255), 2)
+                cv2.putText(vis_u, f"best {best_overall.label} {b_sc:.2f}",
+                            (max(2, b_loc[0]), max(14, b_loc[1] - 4)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1, cv2.LINE_AA)
+                imwrite_unicode(dbg_path, vis_u)
             if args.copy_unmatched and not same_dir_mode and not single_file_out:
                 copy_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(img_path, copy_path)
@@ -1366,10 +2228,23 @@ def main() -> int:
         vis = img.copy()
         ok_cnt, inp_cnt = 0, 0
 
+        stamp_map = {st.name: st for st in stamps}
         for lbl_name, (sc, x, y, tpl, _, _, src_tag) in all_hits:
             th, tw = tpl.shape
-            rx1, ry1 = max(0, x - 4), max(0, y - 4)
-            rx2, ry2 = min(W, x + tw + 4), min(H, y + th + 4)
+            # 自动闭运算核：对高密度实心块角标（如 fill_ratio>=0.20）自动用 15x15 凸包填平字缝并留足边距，防止 LaMa 残留杂色斑点
+            st_meta = stamp_map.get(lbl_name)
+            eff_close_k = args.close_k
+            eff_dilate = args.dilate
+            if eff_close_k < 0:
+                if st_meta is not None and st_meta.core_bbox is None and st_meta.fill_ratio >= 0.14:
+                    eff_close_k = 15
+                    eff_dilate = max(eff_dilate, 4)
+                else:
+                    eff_close_k = 3
+            roi_pad = max(4, eff_dilate + 4) if eff_close_k >= 9 else 4
+
+            rx1, ry1 = max(0, x - roi_pad), max(0, y - roi_pad)
+            rx2, ry2 = min(W, x + tw + roi_pad), min(H, y + th + roi_pad)
             if rx2 <= rx1 or ry2 <= ry1:
                 continue
 
@@ -1377,12 +2252,12 @@ def main() -> int:
                 accepted, rest = False, None
                 _, _, sm, a_used = refine_and_unblend_patch(
                     img, x, y, tpl, args.alpha, build_mask_only=True,
-                    mask_thr=args.mask_thr, dilate_iter=args.dilate, close_k=args.close_k,
+                    mask_thr=args.mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
                 )
             else:
                 accepted, rest, sm, a_used = refine_and_unblend_patch(
                     img, x, y, tpl, args.alpha,
-                    mask_thr=args.mask_thr, dilate_iter=args.dilate, close_k=args.close_k,
+                    mask_thr=args.mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
                 )
 
             if accepted and rest is not None:
@@ -1415,18 +2290,36 @@ def main() -> int:
         if int(np.count_nonzero(repair_mask)) > 0:
             out_u8 = inpaint_region(out_u8, repair_mask, args.cleanup, lama_box)
 
+        flagged = False
+        if args.vlm_url and args.vlm_verify and all_hits:
+            for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]:
+                hb = (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
+                is_clean, res_boxes = vlm_verify_patch(out_u8, hb, args.vlm_url, args.vlm_model, args.vlm_timeout)
+                if not is_clean:
+                    rmask = np.zeros(gray.shape, dtype=np.uint8)
+                    for rx1, ry1, rx2, ry2 in res_boxes:
+                        cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
+                    out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box)
+                    vlm_retry_cnt += 1
+                    still_ok, _ = vlm_verify_patch(out_u8, hb, args.vlm_url, args.vlm_model, args.vlm_timeout)
+                    if not still_ok:
+                        flagged = True
+            if flagged:
+                review_records.append(rel_key)
+
         imwrite_unicode(out_path, out_u8)
         if args.debug:
             imwrite_unicode(dbg_path, vis)
 
         lbl_str = "+".join(used_labels)
+        note = " [待复核]" if flagged else ""
         print(
             f"[{idx}/{len(images)}] [完成] {rel_key} | 模板={lbl_str} | "
             f"命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}) | "
-            f"逆混合={ok_cnt}, 修补={inp_cnt} -> {out_path}"
+            f"逆混合={ok_cnt}, 修补={inp_cnt}{note} -> {out_path}"
         )
 
-    # 输出未匹配清单（方便补截新水印模板）
+    # 输出未匹配清单与待复核清单
     if not single_file_out:
         unmatched_log = out_dir / "_unmatched.txt"
         if unmatched_records:
@@ -1436,13 +2329,25 @@ def main() -> int:
                     f.write(f"{name}\t{diag}\n")
         elif unmatched_log.exists():
             unmatched_log.unlink()
+        review_log = out_dir / "_review.txt"
+        if review_records:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with open(review_log, "w", encoding="utf-8") as f:
+                for name in review_records:
+                    f.write(f"{name}\n")
+        elif review_log.exists():
+            review_log.unlink()
 
     print("\n=== 批处理汇总 ===")
     print(f"总计：{len(images)} 张 | 跳过：{skipped_cnt} 张 | 成功：{sum(matched_stats.values()) if not args.multi_stamp else len(images) - skipped_cnt - len(unmatched_records)} 张 | 未匹配：{len(unmatched_records)} 张")
+    if args.vlm_url:
+        print(f"VLM 统计：兜底修复={vlm_fallback_cnt} 张 | 验收复修={vlm_retry_cnt} 次 | 待人工复核={len(review_records)} 张")
     if matched_stats:
         print("模板命中统计：" + ", ".join(f"{k}={v}张" for k, v in sorted(matched_stats.items(), key=lambda t: -t[1])))
     if unmatched_records and not single_file_out:
         print(f"未匹配清单已写入：{out_dir / '_unmatched.txt'}（补充新截图到 stamps/ 后直接重跑即可，已完成的会自动跳过）")
+    if review_records and not single_file_out:
+        print(f"待人工复核清单已写入：{out_dir / '_review.txt'}（可用 fix_missed_gui.py 集中复核）")
     return 0
 
 

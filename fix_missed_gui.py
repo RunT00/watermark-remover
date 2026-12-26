@@ -1,43 +1,56 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-漏检水印点选补刀工具 (fix_missed_gui.py v1.2)
+漏检水印浏览器补刀工作台 (fix_missed_gui.py v2.0 - Web Workbench)
 
-针对「边缘截断水印削不干净、高反差竖框/金属杆处出现白色锯齿涂抹」的升级修复：
-  1. 画布四周外扩边距（默认 120px）：允许鼠标和黄色模板预览自由拖出图片边界，
-     可将完整模板中心精确对齐到被画幅截断的边缘水印真实中心；
-  2. 新增画面无损放大与平移（I/O 缩放、中键拖拽或方向键平移、0 键复位），
-     配合边框外扩可 1~2px 级看清贴边细笔画；
-  3. 掩码外扩升级（dilate 支持 0~6，默认 3px）+ 形态学闭运算（C 键开关，默认 ON）：
-     彻底包住 WebP 压缩带来的淡白抗锯齿光晕与笔画小缝隙，防止 LaMa 把白边当背景往黑框/金属杆里抹；
-  4. 新增画笔模式切换（B 键在圆笔刷 FREE / 矩形框 RECT 间切换），遇到竖直镜框/横条交叉处可一键框盖；
-  5. 边缘裁剪修补优化：当掩码触碰画幅边缘时，同步对图像与掩码做边界外延填充（BORDER_REPLICATE），
-     避免 LaMa 把贴边白字外轮廓反射回图内产生渗色；
-  6. 仍保持：1:1 局部裁剪送入 LaMa（不缩放整图）、仅修改 mask>0 像素、多步撤销（Z）、切换模板（[/]）。
+基于纯 Python 标准库（http.server）+ HTML5 Canvas 的零依赖本地网页操作台，
+启动后自动在默认浏览器中打开，彻底摆脱 OpenCV 原生窗口的缩放/字体/焦点痛点。
+
+核心特性：
+  1. 浏览器无损画布：支持外扩边距（默认 120px，可将模板中心拖出画幅精准对齐边缘截断水印）、
+     鼠标锚点滚轮无级缩放（0.5x~8x）、空格/中键拖拽平移、HiDPI 清晰显示；
+  2. 四大工具清晰切换：盖章（1）/ 圆笔刷（2）/ 矩形框（3）/ 抓手（4），
+     盖章模式下右键拖拽也可直接涂抹/拉框；
+  3. 队列模式（QUEUE）：可将多次盖章、笔刷、矩形框选全部攒在浏览器端绿色蒙版上，
+     按 Space 一键送入 LaMa 批量修补（仅发起一次推理）；
+  4. 稀疏模板自动核心匹配 + 平坦区域方差过滤：与 remove_watermark_batch.py v3+ 对齐，
+     「自动匹配尺寸/角度 (F)」在四周带虚线的稀疏水印上同样精准；
+  5. 原图对比：支持按住 \\ 或切换分屏滑块实时对比修改前后效果；
+  6. 1:1 局部裁剪 + 边缘 BORDER_REPLICATE 防渗色 + 多步撤销/重做（Z/Y）+ 仅修改 mask>0 像素；
+  7. 安全本地化：仅监听 127.0.0.1，内置随机 X-Token 防跨站调用，指向 input/ 时自动开启 --save-copy。
 
 基础依赖：pip install opencv-python numpy pillow
-可选依赖：pip install simple-lama-inpainting（推荐，PyTorch <= 2.15）
+可选依赖：pip install "torch<=2.15.0" simple-lama-inpainting
 
 常用命令：
-  # 零参数运行：自动打开 ./output 逐张补刀，加载 ./stamps，按 S 原地保存覆盖
+  # 零参数运行：自动打开 ./output 并启动浏览器工作台，按 S 原地覆盖
   python fix_missed_gui.py
 
-  # 只补指定图片并指定干净模板（如 example_stamp.png）
+  # 只补指定图片并锁定干净模板
   python fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
 
   # 另存为 *_fixed.png，不覆盖原文件
   python fix_missed_gui.py ./input/photo.jpg --stamp ./stamps/example_stamp.png --save-copy
 
-  # 临时改用 OpenCV Telea（不加载 LaMa）
-  python fix_missed_gui.py --cleanup telea
+  # 临时改用 OpenCV Telea（不加载 LaMa），或指定端口/不自动弹浏览器
+  python fix_missed_gui.py --cleanup telea --port 8765 --no-browser
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import json
+import secrets
+import threading
+import time
+import urllib.parse
+import webbrowser
 from dataclasses import dataclass
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -45,7 +58,6 @@ from PIL import Image
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
-WIN_NAME = "Watermark Click-Fix v1.2 | L:Stamp R:Brush B:Mode I/O:Zoom C:Close D:Dilate S:Save"
 
 
 @dataclass
@@ -55,10 +67,11 @@ class StampTemplate:
     mask: np.ndarray
     desc: str
     fill_ratio: float
+    core_bbox: Optional[Tuple[int, int, int, int]] = None
 
 
 # ---------------------------------------------------------------------------
-# 基础 IO 与模板提取
+# 基础 IO 与图像处理工具
 # ---------------------------------------------------------------------------
 
 def imread_unicode(path: str | Path, flags: int = cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
@@ -83,6 +96,26 @@ def imwrite_unicode(path: str | Path, img: np.ndarray) -> bool:
         return False
     buf.tofile(str(path))
     return True
+
+
+def encode_png(img: np.ndarray) -> bytes:
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        raise RuntimeError("PNG 编码失败")
+    return buf.tobytes()
+
+
+def decode_mask_png(data: bytes, target_shape: Tuple[int, int]) -> np.ndarray:
+    arr = np.frombuffer(data, dtype=np.uint8)
+    m = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+    if m is None:
+        return np.zeros(target_shape, dtype=np.uint8)
+    if m.ndim == 3:
+        m = m[:, :, 3] if m.shape[2] == 4 else cv2.cvtColor(m, cv2.COLOR_BGR2GRAY)
+    H, W = target_shape
+    if m.shape[:2] != (H, W):
+        m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
+    return ((m > 20).astype(np.uint8) * 255)
 
 
 def clean_path_str(raw: str) -> str:
@@ -115,6 +148,26 @@ def trim_nonzero(m: np.ndarray, thr: float = 0.14, pad: int = 2) -> np.ndarray:
     return m[y1:y2, x1:x2]
 
 
+def find_dense_core_bbox(m: np.ndarray, thr: float = 0.14, pad: int = 4) -> Optional[Tuple[int, int, int, int]]:
+    b = (m > thr).astype(np.uint8)
+    row_e = b.sum(axis=1)
+    col_e = b.sum(axis=0)
+    if int(row_e.max()) < 6 or int(col_e.max()) < 6:
+        return None
+    r_thr = max(5, int(round(row_e.max() * 0.25)))
+    c_thr = max(5, int(round(col_e.max() * 0.25)))
+    ys = np.where(row_e >= r_thr)[0]
+    xs = np.where(col_e >= c_thr)[0]
+    if len(ys) < 6 or len(xs) < 6:
+        return None
+    h, w = m.shape
+    x1, y1 = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
+    x2, y2 = min(w, int(xs.max()) + pad + 1), min(h, int(ys.max()) + pad + 1)
+    if (x2 - x1) * (y2 - y1) >= 0.45 * h * w:
+        return None
+    return (x1, y1, x2, y2)
+
+
 def signed_highpass(gray: np.ndarray, sigma: float = 5.0) -> np.ndarray:
     g = gray.astype(np.float32)
     return g - cv2.GaussianBlur(g, (0, 0), sigma)
@@ -125,6 +178,27 @@ def build_padded_hp(m: np.ndarray, sigma: float) -> np.ndarray:
     mp = cv2.copyMakeBorder(m.astype(np.float32), p, p, p, p, cv2.BORDER_CONSTANT, value=0.0)
     hp = mp - cv2.GaussianBlur(mp, (0, 0), sigma)
     return hp[p:-p, p:-p]
+
+
+def eval_template_safe(
+    hp_img: np.ndarray,
+    tpl: np.ndarray,
+    sigma: float,
+    min_patch_std: float = 2.0,
+) -> Tuple[float, Tuple[int, int]]:
+    tpl_hp = build_padded_hp(tpl, sigma=sigma)
+    th, tw = tpl_hp.shape
+    if th >= hp_img.shape[0] or tw >= hp_img.shape[1] or float(np.std(tpl_hp)) < 1e-5:
+        return -1.0, (0, 0)
+    res = cv2.matchTemplate(hp_img, tpl_hp, cv2.TM_CCOEFF_NORMED)
+    k = (tw, th)
+    mu = cv2.boxFilter(hp_img, cv2.CV_32F, k, anchor=(0, 0), normalize=True, borderType=cv2.BORDER_CONSTANT)
+    mu2 = cv2.boxFilter(hp_img * hp_img, cv2.CV_32F, k, anchor=(0, 0), normalize=True, borderType=cv2.BORDER_CONSTANT)
+    rh, rw = res.shape
+    var = np.maximum(mu2[:rh, :rw] - mu[:rh, :rw] * mu[:rh, :rw], 0.0)
+    res = np.where(var >= (min_patch_std * min_patch_std), res, -1.0)
+    _, mx, _, loc = cv2.minMaxLoc(res)
+    return float(mx), (int(loc[0]), int(loc[1]))
 
 
 def load_stamp_template(stamp_path: Path) -> StampTemplate:
@@ -139,7 +213,10 @@ def load_stamp_template(stamp_path: Path) -> StampTemplate:
             m = np.clip(alpha, 0.0, 1.0)
             m[m < 0.08] = 0.0
             m = trim_nonzero(m, thr=0.12, pad=2)
-            return StampTemplate(stamp_path.stem, stamp_path, m, f"raw={raw_shape} (RGBA)", float((m > 0.14).mean()))
+            fill_r = float((m > 0.14).mean())
+            cb = find_dense_core_bbox(m) if fill_r < 0.08 else None
+            cb_desc = f", core={cb[2]-cb[0]}x{cb[3]-cb[1]}" if cb else ""
+            return StampTemplate(stamp_path.stem, stamp_path, m, f"raw={raw_shape} (RGBA{cb_desc})", fill_r, cb)
         raw = raw[:, :, :3]
 
     gray = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY).astype(np.float32) if raw.ndim == 3 else raw.astype(np.float32)
@@ -189,12 +266,11 @@ def load_stamp_template(stamp_path: Path) -> StampTemplate:
     m = trim_nonzero(m, thr=0.14, pad=2)
     if m.shape[0] < 6 or m.shape[1] < 6:
         raise ValueError(f"提取的有效区域过小: {stamp_path.name}")
-    return StampTemplate(stamp_path.stem, stamp_path, m, f"raw={raw_shape} ({mode})", float((m > 0.14).mean()))
+    fill_r = float((m > 0.14).mean())
+    cb = find_dense_core_bbox(m) if fill_r < 0.08 else None
+    cb_desc = f", core={cb[2]-cb[0]}x{cb[3]-cb[1]}" if cb else ""
+    return StampTemplate(stamp_path.stem, stamp_path, m, f"raw={raw_shape} ({mode}{cb_desc})", fill_r, cb)
 
-
-# ---------------------------------------------------------------------------
-# 模板变换、掩码膨胀闭合、防跑偏对齐、边缘安全裁剪修补
-# ---------------------------------------------------------------------------
 
 def transform_stamp(stamp: np.ndarray, scale: float, angle_deg: float) -> np.ndarray:
     sh, sw = stamp.shape
@@ -213,14 +289,8 @@ def stamp_to_binary_mask(
     thr: float = 0.14,
     morph_close: bool = True,
 ) -> np.ndarray:
-    """
-    将软模板转为贴合笔画的二值掩码：
-      - 外扩 dilate_px 像素以包住 WebP 压缩带来的淡白抗锯齿光晕；
-      - 开启 morph_close 时用闭运算弥合窄缝隙，避免在黑框/金属杆上残留零碎白边导致 LaMa 渗色。
-    """
     m = (tpl > thr).astype(np.uint8) * 255
     if dilate_px > 0:
-        # 留足边距，确保膨胀轮廓不被模板画布四边切平
         pad = int(dilate_px) + 2
         m = cv2.copyMakeBorder(m, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
         k = 2 * int(dilate_px) + 1
@@ -268,7 +338,6 @@ def snap_center_locally(
     min_ncc: float = 0.30,
     min_gain: float = 0.04,
 ) -> Tuple[int, int, bool, float, float]:
-    """在点击坐标 (cx, cy)（允许在画幅外）附近 ±snap_radius 内用带符号高通 Masked NCC 微调对齐。"""
     H, W = img_gray.shape
     th, tw = tpl.shape
     sigma = float(np.clip(th * 0.14, 2.5, 10.0))
@@ -308,50 +377,62 @@ def snap_center_locally(
 
 def auto_fit_scale_angle(
     img_gray: np.ndarray,
-    stamp: np.ndarray,
+    stamp_obj: StampTemplate,
     min_scale: float = 0.35,
-    max_scale: float = 2.00,
-    angle_search: float = 12.0,
+    max_scale: float = 2.50,
+    angle_search: float = 14.0,
 ) -> Tuple[bool, float, float, float]:
-    """在当前图中快速估计模板的最佳 (scale, angle)（用于按 F 一键匹配尺寸）。"""
+    """自适应估算最佳 (scale, angle)，支持稀疏模板自动核心匹配 + 平坦区域过滤。"""
     H, W = img_gray.shape
-    hp_cache = {}
+    if stamp_obj.core_bbox is not None:
+        cx1, cy1, cx2, cy2 = stamp_obj.core_bbox
+        match_src = stamp_obj.mask[cy1:cy2, cx1:cx2]
+    else:
+        match_src = stamp_obj.mask
+
+    hp_cache: Dict[float, np.ndarray] = {}
     best_sc, best_s, best_a = -1.0, 1.0, 0.0
 
     def eval_one(s: float, a: float) -> float:
-        tpl = transform_stamp(stamp, s, a)
+        tpl = transform_stamp(match_src, s, a)
         th, tw = tpl.shape
-        if th >= H - 4 or tw >= W - 4 or tw < 24 or th < 12:
+        if th >= H - 4 or tw >= W - 4 or tw < 20 or th < 14:
             return -1.0
         sigma = float(np.clip(th * 0.14, 2.5, 10.0))
         key = round(sigma * 2.0) / 2.0
         if key not in hp_cache:
             hp_cache[key] = signed_highpass(img_gray, sigma=key)
-        tpl_hp = build_padded_hp(tpl, sigma=sigma)
-        if float(np.std(tpl_hp)) < 1e-5:
-            return -1.0
-        res = cv2.matchTemplate(hp_cache[key], tpl_hp, cv2.TM_CCOEFF_NORMED)
-        return float(cv2.minMaxLoc(res)[1])
+        sc, _ = eval_template_safe(hp_cache[key], tpl, sigma=sigma)
+        return sc
 
-    for s in np.geomspace(max(0.20, min_scale), max(min_scale + 0.05, max_scale), 20):
+    # 全程跑完 28 个对数尺度避免在偏小缩放处提前停住
+    for s in np.geomspace(max(0.20, min_scale), max(min_scale + 0.05, max_scale), 28):
         sc = eval_one(float(s), 0.0)
         if sc > best_sc:
             best_sc, best_s, best_a = sc, float(s), 0.0
 
-    if best_sc < 0.55 and angle_search > 0:
+    if best_sc < 0.78 and angle_search > 0:
         for s in (best_s * 0.90, best_s, best_s * 1.10):
-            for a in np.arange(-angle_search, angle_search + 0.1, 3.0):
+            for a in np.arange(-angle_search, angle_search + 0.1, 3.5):
                 if abs(a) < 0.5:
                     continue
                 sc = eval_one(float(s), float(a))
                 if sc > best_sc:
                     best_sc, best_s, best_a = sc, float(s), float(a)
 
-    return (best_sc >= 0.36), best_s, best_a, best_sc
+    # 精细锁定
+    bs, ba = best_s, best_a
+    for k in (0.94, 0.97, 1.00, 1.03, 1.06):
+        s = float(np.clip(bs * k, min_scale, max_scale))
+        for da in (-2.0, -1.0, 0.0, 1.0, 2.0):
+            sc = eval_one(s, ba + da)
+            if sc > best_sc:
+                best_sc, best_s, best_a = sc, s, ba + da
+
+    return (best_sc >= 0.40), best_s, best_a, best_sc
 
 
 def paste_mask_at_center(mask_canvas: np.ndarray, patch_mask: np.ndarray, cx: int, cy: int) -> int:
-    """将二值 patch_mask 以 (cx, cy)（允许负值或超出画幅）为中心叠加到 mask_canvas。"""
     H, W = mask_canvas.shape
     ph, pw = patch_mask.shape
     x0 = int(round(cx - pw / 2.0))
@@ -374,15 +455,10 @@ def inpaint_masked_crop(
     context_pad: int = 192,
     min_crop: int = 512,
     edge_pad: int = 32,
-) -> np.ndarray:
-    """
-    围绕 mask 裁出 1:1 局部图块送入 LaMa/Telea（不缩放整图）。
-    当掩码触碰画幅四边时，对图像和掩码同步执行 BORDER_REPLICATE 外延填充，
-    确保贴边水印向外顺畅延续修补，不会把边界残余白字反拉回图内。
-    """
+) -> Tuple[np.ndarray, str]:
     ys, xs = np.where(mask_u8 > 0)
     if len(xs) == 0:
-        return img_bgr
+        return img_bgr, "empty"
 
     H, W = img_bgr.shape[:2]
     x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
@@ -405,7 +481,6 @@ def inpaint_masked_crop(
     crop_mask = mask_u8[cy1:cy2, cx1:cx2]
     crop_h, crop_w = crop_img.shape[:2]
 
-    # 对触及原图边缘且该边存在掩码像素的方向做 REPLICATE 外延，防边缘渗色
     pt = edge_pad if (cy1 == 0 and np.any(crop_mask[0, :] > 0)) else 0
     pb = edge_pad if (cy2 == H and np.any(crop_mask[-1, :] > 0)) else 0
     pl = edge_pad if (cx1 == 0 and np.any(crop_mask[:, 0] > 0)) else 0
@@ -417,6 +492,16 @@ def inpaint_masked_crop(
     else:
         work_img, work_mask = crop_img, crop_mask
 
+    # 对齐到 8 的倍数防止 SimpleLama 自动补黑边
+    pad_h = (8 - (work_img.shape[0] % 8)) % 8
+    pad_w = (8 - (work_img.shape[1] % 8)) % 8
+    if pad_h or pad_w:
+        work_img_8 = cv2.copyMakeBorder(work_img, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
+        work_mask_8 = cv2.copyMakeBorder(work_mask, 0, pad_h, 0, pad_w, cv2.BORDER_CONSTANT, value=0)
+    else:
+        work_img_8, work_mask_8 = work_img, work_mask
+
+    used_backend = "telea"
     repaired_crop = None
     if method == "lama":
         try:
@@ -424,11 +509,11 @@ def inpaint_masked_crop(
                 from simple_lama_inpainting import SimpleLama
                 lama_box[0] = SimpleLama()
                 print("[修复] 已加载 SimpleLama 模型（后续点击直接复用）")
-            pil_i = Image.fromarray(cv2.cvtColor(work_img, cv2.COLOR_BGR2RGB))
-            pil_m = Image.fromarray(work_mask).convert("L")
-            out_pil = lama_box[0](pil_i, pil_m)
-            out_arr = cv2.cvtColor(np.array(out_pil), cv2.COLOR_RGB2BGR)
+            pil_i = Image.fromarray(cv2.cvtColor(work_img_8, cv2.COLOR_BGR2RGB))
+            pil_m = Image.fromarray(work_mask_8).convert("L")
+            out_arr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)
             repaired_crop = out_arr[pt:pt + crop_h, pl:pl + crop_w]
+            used_backend = "lama"
         except Exception as e:
             print(f"[提示] LaMa 不可用 ({e})，本次回退到 OpenCV Telea。")
 
@@ -440,23 +525,50 @@ def inpaint_masked_crop(
     sub_out = out[cy1:cy2, cx1:cx2]
     m_bool = crop_mask > 0
     sub_out[m_bool] = repaired_crop[m_bool]
-    return out
+    return out, used_backend
 
 
 # ---------------------------------------------------------------------------
-# 交互式 GUI 控制器（带外扩边距 + 放大平移 + 矩形/圆笔刷）
+# 工作台状态管理（线程安全）
 # ---------------------------------------------------------------------------
 
-def get_wheel_delta(flags: int) -> int:
-    if hasattr(cv2, "getMouseWheelDelta"):
-        try:
-            return int(cv2.getMouseWheelDelta(flags))
-        except Exception:
-            pass
-    return int(np.int16((flags >> 16) & 0xFFFF))
+def _extract_stamp_rgba_from_crop(crop_bgr: np.ndarray, thr: float = 0.14) -> np.ndarray:
+    """从框选区域提取透明 RGBA 水印模板（自动适配暗底/浅底均匀背景白字）。"""
+    gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    h, w = gray.shape
+    bm = np.zeros((h, w), dtype=bool)
+    by = max(2, int(round(h * 0.14)))
+    bx = max(2, int(round(w * 0.14)))
+    bm[:by, :] = True
+    bm[-by:, :] = True
+    bm[:, :bx] = True
+    bm[:, -bx:] = True
+    bg_vals = gray[bm]
+    bg_med = float(np.median(bg_vals))
+    bg_std = float(np.std(bg_vals))
+    hi = float(np.percentile(gray, 99.2))
+    lo = min(hi - 18.0, bg_med + max(24.0, bg_std * 2.6))
+    lo = max(bg_med + 10.0, lo)
+    alpha = np.clip((gray - lo) / max(hi - lo, 12.0), 0.0, 1.0)
+    mask_u8 = (alpha >= thr).astype(np.uint8)
+    n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(mask_u8, connectivity=8)
+    clean = np.zeros_like(alpha)
+    for i in range(1, n_lbl):
+        if int(stats[i, cv2.CC_STAT_AREA]) >= 4:
+            clean[labels == i] = alpha[labels == i]
+    ys, xs = np.where(clean > 0.02)
+    if len(xs) > 0:
+        x1 = max(0, int(xs.min()) - 2)
+        y1 = max(0, int(ys.min()) - 2)
+        x2 = min(w, int(xs.max()) + 3)
+        y2 = min(h, int(ys.max()) + 3)
+        clean = clean[y1:y2, x1:x2]
+    rgba = np.full((clean.shape[0], clean.shape[1], 4), 255, dtype=np.uint8)
+    rgba[:, :, 3] = np.round(np.clip(clean, 0.0, 1.0) * 255.0).astype(np.uint8)
+    return rgba
 
 
-class ClickFixApp:
+class WorkbenchState:
     def __init__(
         self,
         images: List[Path],
@@ -464,7 +576,9 @@ class ClickFixApp:
         args: argparse.Namespace,
         save_copy: bool,
         out_override: Optional[Path],
-        base_input_dir: Optional[Path] = None,
+        base_input_dir: Optional[Path],
+        shared_lama_box: Optional[List[object]] = None,
+        stamps_dir: Optional[Path] = None,
     ):
         self.images = images
         self.stamps = stamps
@@ -472,59 +586,96 @@ class ClickFixApp:
         self.save_copy = save_copy
         self.out_override = out_override
         self.base_input_dir = base_input_dir
-        self.lama_box: List[object] = [None]
+        self.stamps_dir = stamps_dir or (Path.cwd() / "stamps")
+        self.token = secrets.token_hex(16)
+        self.lock = threading.Lock()
+        self.lama_box: List[object] = shared_lama_box if shared_lama_box is not None else [None]
+
+        self.unmatched_set: set[str] = set()
+        self._load_unmatched_locked()
 
         self.img_idx = 0
-        self.stamp_idx = 0
-        self.scale = float(args.scale)
-        self.angle = float(args.angle)
-        self.dilate_px = int(args.dilate)
-        self.morph_close = not args.no_close
-        self.brush_radius = 12
-        self.brush_mode = "free"  # "free" or "rect"
-        self.auto_snap = not args.no_snap
-        self.queue_mode = bool(args.queue)
-        self.outer_margin = int(args.margin)
-
-        # 当前图片与撤销状态
-        self.orig_img: np.ndarray = np.zeros((1, 1, 3), dtype=np.uint8)
-        self.curr_img: np.ndarray = np.zeros((1, 1, 3), dtype=np.uint8)
-        self.curr_gray: np.ndarray = np.zeros((1, 1), dtype=np.uint8)
+        self.orig_img: np.ndarray = np.full((64, 64, 3), 24, dtype=np.uint8)
+        self.curr_img: np.ndarray = self.orig_img.copy()
+        self.curr_gray: np.ndarray = cv2.cvtColor(self.orig_img, cv2.COLOR_BGR2GRAY)
         self.undo_stack: List[np.ndarray] = []
-        self.pending_mask: np.ndarray = np.zeros((1, 1), dtype=np.uint8)
-        self.dirty = False
+        self.redo_stack: List[np.ndarray] = []
+        self.dirty_set: set[int] = set()
+        self.saved_set: set[int] = set()
+        self.version = 0
+        self._curr_png_cache: Tuple[int, bytes] = (-1, b"")
+        self._orig_png_cache: Tuple[int, bytes] = (-1, b"")
+        self._mask_cache: Dict[Tuple[int, float, float, int, bool], Tuple[bytes, int, int]] = {}
+        self._stamp_thumb_cache: Dict[int, str] = {}
+        self._thumb_cache: Dict[int, bytes] = {}
+        self.thumb_rev = 1
+        self.last_backend = args.cleanup
+        self.shutdown_event = threading.Event()
 
-        # 视图变换（支持外扩边距 + 任意放大平移）
-        self.hud_h = 34
-        self.win_w = 960
-        self.win_h = 760
-        self.base_scale = 1.0
-        self.zoom = 1.0
-        self.view_cx = 0.0  # 当前视窗中心对应的图像坐标
-        self.view_cy = 0.0
+        if self.images:
+            self._load_image_locked(0)
 
-        # 交互状态
-        self.cursor_img_xy: Optional[Tuple[int, int]] = None
-        self.brushing = False
-        self.last_brush_pt: Optional[Tuple[int, int]] = None
-        self.rect_start_pt: Optional[Tuple[int, int]] = None
-        self.rect_curr_pt: Optional[Tuple[int, int]] = None
-        self._brush_tmp: Optional[np.ndarray] = None
-        self.panning = False
-        self.pan_start_disp: Tuple[int, int] = (0, 0)
-        self.pan_start_view: Tuple[float, float] = (0.0, 0.0)
-        self.status_msg = "Ready"
+    def _load_unmatched_locked(self) -> None:
+        self.unmatched_set.clear()
+        if self.base_input_dir is not None:
+            um_file = self.base_input_dir / "_unmatched.txt"
+            if um_file.exists():
+                for line in um_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.strip():
+                        self.unmatched_set.add(line.split("\t", 1)[0].strip().replace("\\", "/"))
 
-        # 模板缓存
-        self._cache_key: Optional[Tuple[int, float, float, int, bool]] = None
-        self._cached_tpl: np.ndarray = np.zeros((1, 1), dtype=np.float32)
-        self._cached_mask: np.ndarray = np.zeros((1, 1), dtype=np.uint8)
-        self._cached_contours: List[np.ndarray] = []
+    def reload_files(
+        self,
+        images: List[Path],
+        stamps: List[StampTemplate],
+        base_input_dir: Optional[Path] = None,
+        preferred_name: Optional[str] = None,
+    ) -> None:
+        with self.lock:
+            cur_name = preferred_name
+            if not cur_name and self.images and 0 <= self.img_idx < len(self.images):
+                cur_name = self._rel_name(self.images[self.img_idx])
+            self.images = images
+            self.stamps = stamps
+            if base_input_dir is not None:
+                self.base_input_dir = base_input_dir
+            self._load_unmatched_locked()
+            self._mask_cache.clear()
+            self._stamp_thumb_cache.clear()
+            self._thumb_cache.clear()
+            self.thumb_rev += 1
+            self.dirty_set.clear()
+            if not self.images:
+                self.img_idx = 0
+                self.orig_img = np.full((64, 64, 3), 24, dtype=np.uint8)
+                self.curr_img = self.orig_img.copy()
+                self.curr_gray = cv2.cvtColor(self.orig_img, cv2.COLOR_BGR2GRAY)
+                self.undo_stack.clear()
+                self.redo_stack.clear()
+                self.version += 1
+                self._curr_png_cache = (-1, b"")
+                self._orig_png_cache = (-1, b"")
+                return
+            target_idx = 0
+            if cur_name:
+                cn_norm = cur_name.replace("\\", "/")
+                cn_stem = Path(cn_norm).stem
+                for i, p in enumerate(self.images):
+                    rn = self._rel_name(p)
+                    if rn == cn_norm or p.name == cn_norm:
+                        target_idx = i
+                        break
+                    if p.stem == cn_stem and target_idx == 0:
+                        target_idx = i
+            self._load_image_locked(target_idx)
 
-        self.load_image(0)
-
-    def _effective_scale(self) -> float:
-        return self.base_scale * self.zoom
+    def _rel_name(self, p: Path) -> str:
+        if self.base_input_dir is not None:
+            try:
+                return str(p.resolve().relative_to(self.base_input_dir.resolve())).replace("\\", "/")
+            except ValueError:
+                pass
+        return p.name
 
     def _get_save_path(self, img_path: Path) -> Path:
         if self.out_override is not None:
@@ -541,531 +692,1752 @@ class ClickFixApp:
             return img_path.with_name(f"{img_path.stem}_fixed.png")
         return img_path
 
-    def _get_current_stamp_assets(self) -> Tuple[np.ndarray, np.ndarray, List[np.ndarray]]:
-        key = (self.stamp_idx, round(self.scale, 3), round(self.angle, 1), self.dilate_px, self.morph_close)
-        if key != self._cache_key:
-            st = self.stamps[self.stamp_idx]
-            tpl = transform_stamp(st.mask, self.scale, self.angle)
-            bmask = stamp_to_binary_mask(tpl, dilate_px=self.dilate_px, thr=0.14, morph_close=self.morph_close)
-            cnts, _ = cv2.findContours(bmask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            self._cached_tpl = tpl
-            self._cached_mask = bmask
-            self._cached_contours = cnts
-            self._cache_key = key
-        return self._cached_tpl, self._cached_mask, self._cached_contours
-
-    def reset_view(self) -> None:
-        H, W = self.curr_img.shape[:2]
-        m = self.outer_margin
-        total_w = W + 2 * m
-        total_h = H + 2 * m
-        sx = self.args.max_win_w / float(max(total_w, 1))
-        sy = max(240, self.args.max_win_h - self.hud_h) / float(max(total_h, 1))
-        self.base_scale = min(1.0, sx, sy)
-        self.zoom = 1.0
-        self.win_w = max(860, min(self.args.max_win_w, int(round(total_w * self.base_scale))))
-        self.win_h = max(320, min(self.args.max_win_h - self.hud_h, int(round(total_h * self.base_scale))))
-        self.view_cx = W / 2.0
-        self.view_cy = H / 2.0
-
-    def _clamp_view_center(self) -> None:
-        H, W = self.curr_img.shape[:2]
-        m = self.outer_margin
-        self.view_cx = float(np.clip(self.view_cx, -m, W + m))
-        self.view_cy = float(np.clip(self.view_cy, -m, H + m))
-
-    def load_image(self, idx: int) -> None:
-        self.img_idx = idx % len(self.images)
-        p = self.images[self.img_idx]
+    def _load_image_locked(self, idx: int) -> None:
+        idx = max(0, min(len(self.images) - 1, idx))
+        p = self.images[idx]
         img = imread_unicode(p)
         if img is None:
             raise RuntimeError(f"无法读取图片: {p}")
+        self.img_idx = idx
         self.orig_img = img
         self.curr_img = img.copy()
         self.curr_gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         self.undo_stack.clear()
-        self.pending_mask = np.zeros(img.shape[:2], dtype=np.uint8)
-        self._brush_tmp = None
-        self.rect_start_pt = None
-        self.rect_curr_pt = None
-        self.dirty = False
-        self.reset_view()
-        self.status_msg = f"Loaded {img.shape[1]}x{img.shape[0]}"
-        print(f"\n[{self.img_idx + 1}/{len(self.images)}] 打开: {p} ({img.shape[1]}x{img.shape[0]}, margin={self.outer_margin}px)")
+        self.redo_stack.clear()
+        self.version += 1
+        self._curr_png_cache = (-1, b"")
+        self._orig_png_cache = (-1, b"")
+        print(f"[{idx + 1}/{len(self.images)}] 打开: {p} ({img.shape[1]}x{img.shape[0]})")
 
-    def _disp_to_img_xy(self, dx: int, dy: int, allow_outside: bool = True) -> Optional[Tuple[int, int]]:
-        if dy < self.hud_h:
-            return None
+    def _stamp_thumb_b64(self, idx: int) -> str:
+        if idx not in self._stamp_thumb_cache:
+            m = self.stamps[idx].mask
+            h, w = m.shape
+            s = min(1.0, 96.0 / max(w, h, 1))
+            nw, nh = max(1, int(round(w * s))), max(1, int(round(h * s)))
+            rs = cv2.resize(m, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+            rgba = np.full((nh, nw, 4), 255, dtype=np.uint8)
+            rgba[:, :, 3] = np.round(np.clip(rs, 0.0, 1.0) * 255.0).astype(np.uint8)
+            self._stamp_thumb_cache[idx] = "data:image/png;base64," + base64.b64encode(encode_png(rgba)).decode("ascii")
+        return self._stamp_thumb_cache[idx]
+
+    def _stamps_info_locked(self) -> List[Dict[str, object]]:
+        out: List[Dict[str, object]] = []
+        for i, st in enumerate(self.stamps):
+            out.append({
+                "idx": i,
+                "name": st.name,
+                "desc": st.desc,
+                "w": int(st.mask.shape[1]),
+                "h": int(st.mask.shape[0]),
+                "fill": round(st.fill_ratio, 4),
+                "thumb": self._stamp_thumb_b64(i),
+            })
+        return out
+
+    def save_stamp_from_rect(self, name: str, x1: int, y1: int, x2: int, y2: int) -> Dict[str, object]:
+        import re as _re
+        with self.lock:
+            if not self.images:
+                return {"ok": False, "error": "当前没有打开的图片"}
+            H, W = self.orig_img.shape[:2]
+            rx1, rx2 = max(0, min(x1, x2)), min(W, max(x1, x2))
+            ry1, ry2 = max(0, min(y1, y2)), min(H, max(y1, y2))
+            if rx2 - rx1 < 16 or ry2 - ry1 < 12:
+                return {"ok": False, "error": "框选区域过小，请重新框选完整水印"}
+            crop = self.orig_img[ry1:ry2, rx1:rx2].copy()
+            rgba = _extract_stamp_rgba_from_crop(crop, thr=0.14)
+            fill = float((rgba[:, :, 3] > 35).mean())
+            if rgba.shape[0] < 8 or rgba.shape[1] < 8 or int((rgba[:, :, 3] > 35).sum()) < 20:
+                return {"ok": False, "error": "未提取到清晰白字前景（若背景过杂，请用 3 矩形框直接擦除或用 merge_stamps.py 多图融合）"}
+            raw_name = _re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", (name or "").strip()).strip("_")
+            if not raw_name:
+                raw_name = f"crop_{int(time.time())}"
+            if raw_name.lower().endswith(".png"):
+                raw_name = raw_name[:-4]
+            self.stamps_dir.mkdir(parents=True, exist_ok=True)
+            out_p = self.stamps_dir / f"{raw_name}.png"
+            suf = 2
+            while out_p.exists():
+                out_p = self.stamps_dir / f"{raw_name}_{suf}.png"
+                suf += 1
+            imwrite_unicode(out_p, rgba)
+            st = load_stamp_template(out_p)
+            self.stamps.append(st)
+            new_idx = len(self.stamps) - 1
+            print(f"[新建模板] {out_p.name} ({rgba.shape[1]}x{rgba.shape[0]}, 占比={fill:.1%})")
+            return {
+                "ok": True,
+                "file": out_p.name,
+                "new_idx": new_idx,
+                "w": int(rgba.shape[1]),
+                "h": int(rgba.shape[0]),
+                "fill": round(fill, 4),
+                "stamps": self._stamps_info_locked(),
+            }
+
+    def get_init_payload(self) -> Dict[str, object]:
+        with self.lock:
+            items = []
+            for i, p in enumerate(self.images):
+                rel = self._rel_name(p)
+                items.append({
+                    "idx": i,
+                    "name": rel,
+                    "stem": p.stem,
+                    "unmatched": rel in self.unmatched_set or p.name in self.unmatched_set,
+                    "saved": i in self.saved_set,
+                    "dirty": i in self.dirty_set,
+                })
+            stamps_info = []
+            for i, st in enumerate(self.stamps):
+                stamps_info.append({
+                    "idx": i,
+                    "name": st.name,
+                    "desc": st.desc,
+                    "w": int(st.mask.shape[1]),
+                    "h": int(st.mask.shape[0]),
+                    "fill": round(st.fill_ratio, 4),
+                    "thumb": self._stamp_thumb_b64(i),
+                })
+            return {
+                "token": self.token,
+                "thumb_rev": self.thumb_rev,
+                "images": items,
+                "stamps": stamps_info,
+                "defaults": {
+                    "scale": float(self.args.scale),
+                    "angle": float(self.args.angle),
+                    "dilate": int(self.args.dilate),
+                    "close": not self.args.no_close,
+                    "margin": int(self.args.margin),
+                    "snap_radius": int(self.args.snap_radius),
+                    "auto_snap": not self.args.no_snap,
+                    "queue_mode": bool(self.args.queue),
+                    "cleanup": self.args.cleanup,
+                    "save_mode": "copy" if self.save_copy else ("override" if self.out_override else "inplace"),
+                },
+                "state": self._current_state_dict_locked(),
+            }
+
+    def _current_state_dict_locked(self) -> Dict[str, object]:
         H, W = self.curr_img.shape[:2]
-        s = self._effective_scale()
-        ix = int(round(self.view_cx + (dx - self.win_w / 2.0) / s))
-        iy = int(round(self.view_cy + ((dy - self.hud_h) - self.win_h / 2.0) / s))
-        if allow_outside:
-            m = self.outer_margin
-            if -m <= ix <= W + m and -m <= iy <= H + m:
-                return ix, iy
-            return None
-        if 0 <= ix < W and 0 <= iy < H:
-            return ix, iy
-        return None
+        if not self.images:
+            return {
+                "idx": -1,
+                "name": "(目录暂无图片)",
+                "save_name": "",
+                "w": int(W),
+                "h": int(H),
+                "version": self.version,
+                "undo_count": 0,
+                "redo_count": 0,
+                "dirty": False,
+                "saved": False,
+                "backend": self.last_backend,
+            }
+        p = self.images[self.img_idx]
+        save_p = self._get_save_path(p)
+        return {
+            "idx": self.img_idx,
+            "name": self._rel_name(p),
+            "save_name": save_p.name,
+            "w": int(W),
+            "h": int(H),
+            "version": self.version,
+            "undo_count": len(self.undo_stack),
+            "redo_count": len(self.redo_stack),
+            "dirty": self.img_idx in self.dirty_set,
+            "saved": self.img_idx in self.saved_set,
+            "backend": self.last_backend,
+        }
 
-    def _img_to_disp_xy(self, ix: float, iy: float) -> Tuple[int, int]:
-        s = self._effective_scale()
-        dx = int(round((ix - self.view_cx) * s + self.win_w / 2.0))
-        dy = int(round((iy - self.view_cy) * s + self.win_h / 2.0 + self.hud_h))
-        return dx, dy
+    def get_curr_png(self) -> bytes:
+        with self.lock:
+            if self._curr_png_cache[0] != self.version:
+                self._curr_png_cache = (self.version, encode_png(self.curr_img))
+            return self._curr_png_cache[1]
 
-    def _clamp_to_img(self, pt: Tuple[int, int]) -> Tuple[int, int]:
-        H, W = self.curr_img.shape[:2]
-        return int(np.clip(pt[0], 0, W - 1)), int(np.clip(pt[1], 0, H - 1))
+    def get_orig_png(self) -> bytes:
+        with self.lock:
+            if self._orig_png_cache[0] != self.img_idx:
+                self._orig_png_cache = (self.img_idx, encode_png(self.orig_img))
+            return self._orig_png_cache[1]
 
-    def _apply_mask_repair(self, mask_u8: np.ndarray, desc: str) -> None:
-        if int(np.count_nonzero(mask_u8)) == 0:
-            return
+    def get_thumb_jpg(self, idx: int) -> bytes:
+        with self.lock:
+            if idx < 0 or idx >= len(self.images):
+                return b""
+            if idx not in self._thumb_cache:
+                im = imread_unicode(self.images[idx])
+                if im is None:
+                    return b""
+                h, w = im.shape[:2]
+                s = min(1.0, 96.0 / max(w, h, 1))
+                rs = cv2.resize(im, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", rs, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                self._thumb_cache[idx] = buf.tobytes() if ok else b""
+            return self._thumb_cache[idx]
+
+    def get_stamp_mask_png(
+        self,
+        stamp_idx: int,
+        scale: float,
+        angle: float,
+        dilate_px: int,
+        morph_close: bool,
+    ) -> Tuple[bytes, int, int]:
+        key = (stamp_idx, round(scale, 3), round(angle, 1), int(dilate_px), bool(morph_close))
+        with self.lock:
+            if key not in self._mask_cache:
+                if len(self._mask_cache) > 80:
+                    self._mask_cache.clear()
+                st = self.stamps[max(0, min(len(self.stamps) - 1, stamp_idx))]
+                tpl = transform_stamp(st.mask, float(np.clip(scale, 0.15, 4.0)), float(angle))
+                bmask = stamp_to_binary_mask(tpl, dilate_px=int(np.clip(dilate_px, 0, 6)), thr=0.14, morph_close=morph_close)
+                mh, mw = bmask.shape
+                # RGBA：半透明青黄填充 + 明亮黄色外轮廓
+                rgba = np.zeros((mh, mw, 4), dtype=np.uint8)
+                fill = bmask > 0
+                rgba[fill] = [0, 225, 255, 65]  # BGRA -> yellow-ish soft fill
+                cnts, _ = cv2.findContours(bmask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                cv2.drawContours(rgba, cnts, -1, (0, 255, 255, 245), 1, cv2.LINE_AA)
+                self._mask_cache[key] = (encode_png(rgba), mw, mh)
+            return self._mask_cache[key]
+
+    def load_image(self, idx: int) -> Dict[str, object]:
+        with self.lock:
+            self._load_image_locked(idx)
+            return self._current_state_dict_locked()
+
+    def auto_fit(self, stamp_idx: int) -> Dict[str, object]:
+        with self.lock:
+            st = self.stamps[max(0, min(len(self.stamps) - 1, stamp_idx))]
+            t0 = time.perf_counter()
+            ok, bs, ba, bsc = auto_fit_scale_angle(self.curr_gray, st)
+            dt = (time.perf_counter() - t0) * 1000.0
+            print(f"  [自动匹配] {st.name}: ok={ok}, s={bs:.3f}, a={ba:+.1f}°, NCC={bsc:.3f} ({dt:.0f}ms)")
+            return {"ok": ok, "scale": round(bs, 3), "angle": round(ba, 1), "ncc": round(bsc, 3), "ms": round(dt)}
+
+    def _push_undo_locked(self) -> None:
         self.undo_stack.append(self.curr_img.copy())
         if len(self.undo_stack) > 30:
             self.undo_stack.pop(0)
-        self.curr_img = inpaint_masked_crop(
-            self.curr_img, mask_u8, self.args.cleanup, self.lama_box
-        )
+        self.redo_stack.clear()
+
+    def _apply_repair_locked(self, mask_u8: np.ndarray) -> Tuple[int, str, float]:
+        px = int(np.count_nonzero(mask_u8))
+        if px == 0:
+            return 0, self.last_backend, 0.0
+        self._push_undo_locked()
+        t0 = time.perf_counter()
+        self.curr_img, used = inpaint_masked_crop(self.curr_img, mask_u8, self.args.cleanup, self.lama_box)
+        dt = (time.perf_counter() - t0) * 1000.0
         self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
-        self.dirty = True
-        self.status_msg = f"Healed ({desc}) | Undo={len(self.undo_stack)}"
+        self.dirty_set.add(self.img_idx)
+        self.last_backend = used
+        self.version += 1
+        self._curr_png_cache = (-1, b"")
+        return px, used, dt
 
-    def handle_stamp_click(self, ix: int, iy: int) -> None:
-        tpl, bmask, _ = self._get_current_stamp_assets()
-        tx, ty = ix, iy
-        if self.auto_snap:
-            tx, ty, snapped, n0, n1 = snap_center_locally(
-                self.curr_gray, tpl, ix, iy, snap_radius=self.args.snap_radius
-            )
-            if snapped:
-                snap_info = f"对齐偏移=({tx - ix:+d},{ty - iy:+d})px, NCC {n0:.2f}->{n1:.2f}"
-            else:
-                snap_info = f"保持点击坐标 (click NCC={n0:.2f}, max={n1:.2f})"
-        else:
-            snap_info = "Snap=OFF，直接按点击位置落章"
+    def stamp_action(self, params: Dict[str, object], heal_now: bool) -> Dict[str, object]:
+        with self.lock:
+            st_idx = max(0, min(len(self.stamps) - 1, int(params.get("stamp_idx", 0))))
+            scale = float(np.clip(float(params.get("scale", 1.0)), 0.15, 4.0))
+            angle = float(params.get("angle", 0.0))
+            dilate_px = int(np.clip(int(params.get("dilate", 3)), 0, 6))
+            morph_close = bool(params.get("close", True))
+            auto_snap = bool(params.get("auto_snap", True))
+            ix = int(round(float(params.get("cx", 0))))
+            iy = int(round(float(params.get("cy", 0))))
 
-        if self.queue_mode:
-            cnt = paste_mask_at_center(self.pending_mask, bmask, tx, ty)
-            print(f"  [队列+] 模板={self.stamps[self.stamp_idx].name} center=({tx},{ty}) | {snap_info} | 掩码像素+{cnt}")
-            self.status_msg = f"Queued stamp ({tx},{ty}) - press SPACE"
-        else:
+            st = self.stamps[st_idx]
+            tpl = transform_stamp(st.mask, scale, angle)
+            bmask = stamp_to_binary_mask(tpl, dilate_px=dilate_px, thr=0.14, morph_close=morph_close)
+
+            tx, ty, snapped, n0, n1 = ix, iy, False, -1.0, -1.0
+            if auto_snap:
+                tx, ty, snapped, n0, n1 = snap_center_locally(
+                    self.curr_gray, tpl, ix, iy, snap_radius=int(self.args.snap_radius)
+                )
+
             tmp_mask = np.zeros(self.curr_img.shape[:2], dtype=np.uint8)
             cnt = paste_mask_at_center(tmp_mask, bmask, tx, ty)
-            if cnt == 0:
-                self.status_msg = "Click too far outside image"
-                return
-            print(
-                f"  [修补] 模板={self.stamps[self.stamp_idx].name} center=({tx},{ty}) "
-                f"s={self.scale:.2f} a={self.angle:+.1f} d={self.dilate_px} close={self.morph_close} | "
-                f"{snap_info} | pixels={cnt}"
-            )
-            self._apply_mask_repair(tmp_mask, f"stamp {self.stamps[self.stamp_idx].name}")
+            info: Dict[str, object] = {
+                "tx": tx,
+                "ty": ty,
+                "dx": tx - ix,
+                "dy": ty - iy,
+                "snapped": snapped,
+                "ncc0": round(n0, 3),
+                "ncc1": round(n1, 3),
+                "pixels": cnt,
+            }
+            if heal_now and cnt > 0:
+                px, used, dt = self._apply_repair_locked(tmp_mask)
+                info["backend"] = used
+                info["ms"] = round(dt)
+                print(
+                    f"  [盖章修补] {st.name} center=({tx},{ty}) snap=({tx-ix:+d},{ty-iy:+d}) "
+                    f"s={scale:.2f} a={angle:+.1f} d={dilate_px} px={px} {used} {dt:.0f}ms"
+                )
+            info["state"] = self._current_state_dict_locked()
+            return info
 
-    def flush_pending_mask(self) -> None:
-        px = int(np.count_nonzero(self.pending_mask))
-        if px == 0:
-            self.status_msg = "Queue is empty"
-            return
-        print(f"  [执行队列] 修复像素={px}")
-        mask_copy = self.pending_mask.copy()
-        self.pending_mask.fill(0)
-        self._apply_mask_repair(mask_copy, f"queue {px}px")
+    def apply_mask_b64(self, mask_b64: str) -> Dict[str, object]:
+        with self.lock:
+            if "," in mask_b64:
+                mask_b64 = mask_b64.split(",", 1)[1]
+            data = base64.b64decode(mask_b64)
+            mask = decode_mask_png(data, self.curr_img.shape[:2])
+            px, used, dt = self._apply_repair_locked(mask)
+            if px > 0:
+                print(f"  [蒙版修补] px={px} {used} {dt:.0f}ms")
+            return {"pixels": px, "backend": used, "ms": round(dt), "state": self._current_state_dict_locked()}
 
-    def undo(self) -> None:
-        if int(np.count_nonzero(self.pending_mask)) > 0:
-            self.pending_mask.fill(0)
-            self.status_msg = "Cleared pending queue mask"
-            print("  [撤销] 已清空尚未执行的队列掩码")
-            return
-        if not self.undo_stack:
-            self.status_msg = "Nothing to undo"
-            return
-        self.curr_img = self.undo_stack.pop()
-        self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
-        self.dirty = len(self.undo_stack) > 0
-        self.status_msg = f"Undo ok | left={len(self.undo_stack)}"
-        print(f"  [撤销] 已回退 1 步（剩余可撤销 {len(self.undo_stack)} 步）")
+    def undo(self) -> Dict[str, object]:
+        with self.lock:
+            if self.undo_stack:
+                self.redo_stack.append(self.curr_img.copy())
+                self.curr_img = self.undo_stack.pop()
+                self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
+                if not self.undo_stack:
+                    self.dirty_set.discard(self.img_idx)
+                self.version += 1
+                self._curr_png_cache = (-1, b"")
+            return self._current_state_dict_locked()
 
-    def save_current(self) -> bool:
-        p = self.images[self.img_idx]
-        out_p = self._get_save_path(p)
-        ok = imwrite_unicode(out_p, self.curr_img)
-        if ok:
-            self.dirty = False
-            self.status_msg = f"Saved: {out_p.name}"
-            print(f"  [已保存] {out_p}")
-        else:
-            self.status_msg = f"SAVE FAILED: {out_p.name}"
-            print(f"  [错误] 保存失败: {out_p}")
-        return ok
+    def redo(self) -> Dict[str, object]:
+        with self.lock:
+            if self.redo_stack:
+                self.undo_stack.append(self.curr_img.copy())
+                self.curr_img = self.redo_stack.pop()
+                self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
+                self.dirty_set.add(self.img_idx)
+                self.version += 1
+                self._curr_png_cache = (-1, b"")
+            return self._current_state_dict_locked()
 
-    def change_zoom(self, factor: float) -> None:
-        new_z = float(np.clip(self.zoom * factor, 1.0, 6.0))
-        if abs(new_z - self.zoom) < 1e-4:
-            return
-        if self.cursor_img_xy is not None:
-            # 以鼠标所在点为锚缩放，方便直接凑近看贴边像素
-            anchor_x, anchor_y = self.cursor_img_xy
-            old_s = self._effective_scale()
-            self.zoom = new_z
-            new_s = self._effective_scale()
-            ratio = old_s / max(new_s, 1e-6)
-            self.view_cx = anchor_x + (self.view_cx - anchor_x) * ratio
-            self.view_cy = anchor_y + (self.view_cy - anchor_y) * ratio
-        else:
-            self.zoom = new_z
-        self._clamp_view_center()
-        self.status_msg = f"Zoom = {self.zoom:.2f}x"
-
-    def _draw_rect_to_mask(self, mask: np.ndarray, p1: Tuple[int, int], p2: Tuple[int, int]) -> None:
-        c1 = self._clamp_to_img(p1)
-        c2 = self._clamp_to_img(p2)
-        x1, x2 = min(c1[0], c2[0]), max(c1[0], c2[0])
-        y1, y2 = min(c1[1], c2[1]), max(c1[1], c2[1])
-        cv2.rectangle(mask, (x1, y1), (x2, y2), 255, -1)
-
-    def on_mouse(self, event: int, x: int, y: int, flags: int, _param) -> None:
-        if event == cv2.EVENT_MBUTTONDOWN:
-            self.panning = True
-            self.pan_start_disp = (x, y)
-            self.pan_start_view = (self.view_cx, self.view_cy)
-            return
-
-        if event == cv2.EVENT_MOUSEMOVE and self.panning:
-            s = self._effective_scale()
-            self.view_cx = self.pan_start_view[0] - (x - self.pan_start_disp[0]) / max(s, 1e-6)
-            self.view_cy = self.pan_start_view[1] - (y - self.pan_start_disp[1]) / max(s, 1e-6)
-            self._clamp_view_center()
-            return
-
-        if event == cv2.EVENT_MBUTTONUP:
-            self.panning = False
-            return
-
-        pt = self._disp_to_img_xy(x, y, allow_outside=True)
-        self.cursor_img_xy = pt
-
-        if event == cv2.EVENT_MOUSEWHEEL:
-            delta = get_wheel_delta(flags)
-            if delta == 0:
-                return
-            step_up = delta > 0
-            if flags & cv2.EVENT_FLAG_ALTKEY:
-                self.change_zoom(1.25 if step_up else 0.8)
-            elif flags & cv2.EVENT_FLAG_SHIFTKEY:
-                self.brush_radius = int(np.clip(self.brush_radius + (2 if step_up else -2), 3, 60))
-                self.status_msg = f"Brush radius = {self.brush_radius}px"
-            else:
-                factor = (1.02 if step_up else 0.98) if (flags & cv2.EVENT_FLAG_CTRLKEY) else (1.05 if step_up else 0.95)
-                self.scale = float(np.clip(self.scale * factor, 0.15, 4.0))
-                self.status_msg = f"Scale = {self.scale:.2f}x"
-            return
-
-        if event == cv2.EVENT_LBUTTONDOWN and pt is not None:
-            self.handle_stamp_click(pt[0], pt[1])
-            return
-
-        if event == cv2.EVENT_RBUTTONDOWN and pt is not None:
-            cpt = self._clamp_to_img(pt)
-            self.brushing = True
-            if self.brush_mode == "rect":
-                self.rect_start_pt = cpt
-                self.rect_curr_pt = cpt
-            else:
-                self.last_brush_pt = cpt
-                if not self.queue_mode:
-                    self._brush_tmp = np.zeros(self.curr_img.shape[:2], dtype=np.uint8)
-                    cv2.circle(self._brush_tmp, cpt, self.brush_radius, 255, -1)
-                else:
-                    cv2.circle(self.pending_mask, cpt, self.brush_radius, 255, -1)
-            return
-
-        if event == cv2.EVENT_MOUSEMOVE and self.brushing and pt is not None:
-            cpt = self._clamp_to_img(pt)
-            if self.brush_mode == "rect":
-                self.rect_curr_pt = cpt
-            else:
-                target = self.pending_mask if self.queue_mode else self._brush_tmp
-                if target is not None:
-                    if self.last_brush_pt is not None:
-                        cv2.line(target, self.last_brush_pt, cpt, 255, thickness=self.brush_radius * 2)
-                    cv2.circle(target, cpt, self.brush_radius, 255, -1)
-                self.last_brush_pt = cpt
-            return
-
-        if event == cv2.EVENT_RBUTTONUP and self.brushing:
-            self.brushing = False
-            if self.brush_mode == "rect" and self.rect_start_pt is not None and self.rect_curr_pt is not None:
-                p1, p2 = self.rect_start_pt, self.rect_curr_pt
-                self.rect_start_pt = None
-                self.rect_curr_pt = None
-                if self.queue_mode:
-                    self._draw_rect_to_mask(self.pending_mask, p1, p2)
-                    self.status_msg = "Rect queued - press SPACE to heal"
-                else:
-                    tmp = np.zeros(self.curr_img.shape[:2], dtype=np.uint8)
-                    self._draw_rect_to_mask(tmp, p1, p2)
-                    cnt = int(np.count_nonzero(tmp))
-                    if cnt > 0:
-                        print(f"  [矩形修补] pixels={cnt}")
-                        self._apply_mask_repair(tmp, f"rect {cnt}px")
-            else:
-                self.last_brush_pt = None
-                if not self.queue_mode and self._brush_tmp is not None:
-                    cnt = int(np.count_nonzero(self._brush_tmp))
-                    tmp_m = self._brush_tmp
-                    self._brush_tmp = None
-                    if cnt > 0:
-                        print(f"  [画笔修补] pixels={cnt}, r={self.brush_radius}px")
-                        self._apply_mask_repair(tmp_m, f"brush {cnt}px")
-                elif self.queue_mode:
-                    self.status_msg = "Brush queued - press SPACE to heal"
-
-    def render_frame(self) -> np.ndarray:
-        H, W = self.curr_img.shape[:2]
-        frame = np.full((self.win_h + self.hud_h, self.win_w, 3), 30, dtype=np.uint8)
-
-        # 计算图像在窗口内的映射矩形并只重采样可见交集（防放大时爆内存）
-        s = self._effective_scale()
-        top_left_x = self.win_w / 2.0 - self.view_cx * s
-        top_left_y = self.win_h / 2.0 - self.view_cy * s
-
-        # 先构建当前图像叠加层
-        vis = self.curr_img.copy()
-        overlay_mask = self.pending_mask
-        if self.brushing and not self.queue_mode and self._brush_tmp is not None:
-            overlay_mask = cv2.bitwise_or(overlay_mask, self._brush_tmp)
-        if int(np.count_nonzero(overlay_mask)) > 0:
-            m_b = overlay_mask > 0
-            vis[m_b] = np.clip(vis[m_b].astype(np.float32) * 0.45 + np.array([40, 220, 40]) * 0.55, 0, 255).astype(np.uint8)
-
-        # 计算屏幕裁剪交集
-        vx1_f, vy1_f = top_left_x, top_left_y
-        vx2_f, vy2_f = top_left_x + W * s, top_left_y + H * s
-        dx1 = max(0, int(np.floor(vx1_f)))
-        dy1 = max(0, int(np.floor(vy1_f)))
-        dx2 = min(self.win_w, int(np.ceil(vx2_f)))
-        dy2 = min(self.win_h, int(np.ceil(vy2_f)))
-
-        view_area = frame[self.hud_h:self.hud_h + self.win_h, :]
-        if dx2 > dx1 and dy2 > dy1:
-            ix1 = max(0, int(np.floor((dx1 - vx1_f) / s)))
-            iy1 = max(0, int(np.floor((dy1 - vy1_f) / s)))
-            ix2 = min(W, int(np.ceil((dx2 - vx1_f) / s)))
-            iy2 = min(H, int(np.ceil((dy2 - vy1_f) / s)))
-            if ix2 > ix1 and iy2 > iy1:
-                sub = vis[iy1:iy2, ix1:ix2]
-                # 目标位置
-                tx1 = max(0, int(round(vx1_f + ix1 * s)))
-                ty1 = max(0, int(round(vy1_f + iy1 * s)))
-                tx2 = min(self.win_w, int(round(vx1_f + ix2 * s)))
-                ty2 = min(self.win_h, int(round(vy1_f + iy2 * s)))
-                if tx2 > tx1 and ty2 > ty1:
-                    interp = cv2.INTER_NEAREST if s >= 2.0 else (cv2.INTER_LINEAR if s > 1.0 else cv2.INTER_AREA)
-                    view_area[ty1:ty2, tx1:tx2] = cv2.resize(sub, (tx2 - tx1, ty2 - ty1), interpolation=interp)
-
-        # 用细灰框标出真实图片边界，方便在边距区域直观对齐截断水印
-        bx1, by1 = int(round(vx1_f)), int(round(vy1_f))
-        bx2, by2 = int(round(vx2_f)) - 1, int(round(vy2_f)) - 1
-        cv2.rectangle(view_area, (bx1, by1), (bx2, by2), (120, 120, 120), 1)
-
-        # 实时绘制矩形框选预览
-        if self.brushing and self.brush_mode == "rect" and self.rect_start_pt is not None and self.rect_curr_pt is not None:
-            r1 = self._img_to_disp_xy(self.rect_start_pt[0], self.rect_start_pt[1])
-            r2 = self._img_to_disp_xy(self.rect_curr_pt[0], self.rect_curr_pt[1])
-            cv2.rectangle(frame, r1, r2, (40, 220, 40), 2)
-
-        # 在完整画幅（含四周外扩边距！）上绘制黄色模板轮廓预览
-        if self.cursor_img_xy is not None and not self.brushing and not self.panning:
-            ix, iy = self.cursor_img_xy
-            _, bmask, cnts = self._get_current_stamp_assets()
-            ph, pw = bmask.shape
-            ox = ix - pw / 2.0
-            oy = iy - ph / 2.0
-            shifted = []
-            for c in cnts:
-                pts = c.astype(np.float32)
-                pts[:, :, 0] = (pts[:, :, 0] + ox - self.view_cx) * s + self.win_w / 2.0
-                pts[:, :, 1] = (pts[:, :, 1] + oy - self.view_cy) * s + self.win_h / 2.0 + self.hud_h
-                shifted.append(np.round(pts).astype(np.int32))
-            cv2.drawContours(frame, shifted, -1, (0, 255, 255), 1, cv2.LINE_AA)
-            c_dx, c_dy = self._img_to_disp_xy(ix, iy)
-            if c_dy >= self.hud_h:
-                cv2.drawMarker(frame, (c_dx, c_dy), (0, 255, 255), cv2.MARKER_CROSS, 10, 1)
-
-        # 顶部 ASCII 状态栏（不遮挡图像区域）
-        frame[0:self.hud_h, :] = 26
-        st_name = self.stamps[self.stamp_idx].name.encode("ascii", errors="replace").decode("ascii")
-        dirty_tag = "*" if self.dirty else ""
-        mode_tag = "Q" if self.queue_mode else "I"
-        snap_tag = "ON" if self.auto_snap else "OFF"
-        close_tag = "ON" if self.morph_close else "OFF"
-        hud_line = (
-            f"[{self.img_idx + 1}/{len(self.images)}]{dirty_tag} "
-            f"tpl:{st_name} s:{self.scale:.2f} a:{self.angle:+.0f} d:{self.dilate_px} cl:{close_tag} "
-            f"br:{self.brush_mode}({self.brush_radius}) z:{self.zoom:.1f}x sn:{snap_tag} {mode_tag} | {self.status_msg}"
-        )
-        cv2.putText(frame, hud_line, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (235, 235, 235), 1, cv2.LINE_AA)
-        return frame
-
-    def run(self) -> int:
-        print("\n=== 操作说明 (v1.2 边缘增强版) ===")
-        print("  左键点击   : 盖章对齐并修补（允许直接点在灰边框外侧来对齐边缘截断水印！）")
-        print("  右键拖拽   : 圆笔刷涂抹（B 键可切换为 RECT 矩形框选，专治竖框/金属杆残留）")
-        print("  滚轮 / - = : 缩放模板（Ctrl+滚轮微调；Shift+滚轮调画笔粗细）")
-        print("  I / O / 0  : 放大 / 缩小画面 / 重置视图（Alt+滚轮也可缩放画面；中键拖拽或方向键平移）")
-        print("  Q / E      : 逆时针 / 顺时针旋转模板 1°（加 Shift 转 5°）")
-        print("  D / C      : 外扩像素循环 (0~6, 默认 3) / 开关闭运算弥合细缝 (默认 ON)")
-        print("  [ / ]      : 切换 stamps/ 中的水印模板")
-        print("  F / A      : 当前图自动估尺寸角度 / 开关防跑偏吸附 (Auto-Snap)")
-        print("  M / Space  : 切换 INSTANT(点即修) / QUEUE(攒多处按 Space 一次修，极推荐用于交叉处)")
-        print("  Z / R      : 撤销上一步 / 重置当前图")
-        print("  S / Enter  : 保存当前图 / 保存并切下一张")
-        print("  N / P / Esc: 下一张 / 上一张 / 退出\n")
-
-        cv2.namedWindow(WIN_NAME, cv2.WINDOW_AUTOSIZE)
-        cv2.setMouseCallback(WIN_NAME, self.on_mouse)
-
-        while True:
-            cv2.imshow(WIN_NAME, self.render_frame())
-            key_ex = cv2.waitKeyEx(20)
-            if key_ex == -1:
-                try:
-                    if cv2.getWindowProperty(WIN_NAME, cv2.WND_PROP_VISIBLE) < 1:
-                        break
-                except Exception:
-                    break
-                continue
-
-            # 跨平台方向键平移（Windows / Linux GTK）
-            pan_step = max(20.0, 60.0 / max(self._effective_scale(), 0.25))
-            if key_ex in (2424832, 65361):  # Left
-                self.view_cx -= pan_step
-                self._clamp_view_center()
-                continue
-            elif key_ex in (2555904, 65363):  # Right
-                self.view_cx += pan_step
-                self._clamp_view_center()
-                continue
-            elif key_ex in (2490368, 65362):  # Up
-                self.view_cy -= pan_step
-                self._clamp_view_center()
-                continue
-            elif key_ex in (2621440, 65364):  # Down
-                self.view_cy += pan_step
-                self._clamp_view_center()
-                continue
-
-            k = key_ex & 0xFF
-            if k == 27:  # Esc
-                if self.dirty:
-                    print("[提示] 当前图尚有未保存改动（已直接退出，原文件未修改）。")
-                break
-            elif k in (ord("s"), ord("S")):
-                self.save_current()
-            elif k in (13, 10):
-                if self.dirty:
-                    self.save_current()
-                if self.img_idx + 1 < len(self.images):
-                    self.load_image(self.img_idx + 1)
-                else:
-                    print("[完成] 已是最后一张图片，按 Esc 可退出。")
-            elif k == 32:
-                if self.queue_mode:
-                    self.flush_pending_mask()
-            elif k in (ord("z"), ord("Z"), 8):
-                self.undo()
-            elif k in (ord("r"), ord("R")):
+    def reset_curr(self) -> Dict[str, object]:
+        with self.lock:
+            if self.undo_stack or self.redo_stack or self.img_idx in self.dirty_set:
+                self._push_undo_locked()
                 self.curr_img = self.orig_img.copy()
                 self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
-                self.undo_stack.clear()
-                self.pending_mask.fill(0)
-                self.dirty = False
-                self.status_msg = "Reset image"
-                print("  [重置] 已恢复到打开时的图像状态")
-            elif k in (ord("i"), ord("I")):
-                self.change_zoom(1.25)
-            elif k in (ord("o"), ord("O")):
-                self.change_zoom(0.8)
-            elif k == ord("0"):
-                self.reset_view()
-                self.status_msg = "View reset"
-            elif k in (ord("b"), ord("B")):
-                self.brush_mode = "rect" if self.brush_mode == "free" else "free"
-                self.status_msg = f"Brush mode = {self.brush_mode.upper()}"
-                print(f"  [画笔] 切换为 {'RECT 矩形框选模式' if self.brush_mode == 'rect' else 'FREE 自由圆笔刷模式'}")
-            elif k in (ord("c"), ord("C")):
-                self.morph_close = not self.morph_close
-                self.status_msg = f"Morph-close {'ON' if self.morph_close else 'OFF'}"
-                print(f"  [掩码] 闭运算弥合细缝 = {'ON' if self.morph_close else 'OFF'}")
-            elif k in (ord("d"), ord("D")):
-                self.dilate_px = (self.dilate_px + 1) % 7
-                self.status_msg = f"Dilate = {self.dilate_px}px"
-            elif k in (ord("a"), ord("A")):
-                self.auto_snap = not self.auto_snap
-                self.status_msg = f"Auto-snap {'ON' if self.auto_snap else 'OFF'}"
-                print(f"  [吸附] Auto-Snap = {'ON' if self.auto_snap else 'OFF'}")
-            elif k in (ord("m"), ord("M")):
-                self.queue_mode = not self.queue_mode
-                self.pending_mask.fill(0)
-                self.status_msg = f"Mode: {'QUEUE' if self.queue_mode else 'INSTANT'}"
-                print(f"  [模式] 切换为 {'QUEUE（攒多处按 Space 一次修）' if self.queue_mode else 'INSTANT（点一下立刻修）'}")
-            elif k == ord("q"):
-                self.angle -= 1.0
-                self.status_msg = f"Angle = {self.angle:+.1f}"
-            elif k == ord("Q"):
-                self.angle -= 5.0
-                self.status_msg = f"Angle = {self.angle:+.1f}"
-            elif k == ord("e"):
-                self.angle += 1.0
-                self.status_msg = f"Angle = {self.angle:+.1f}"
-            elif k == ord("E"):
-                self.angle += 5.0
-                self.status_msg = f"Angle = {self.angle:+.1f}"
-            elif k in (ord("-"), ord("_")):
-                self.scale = float(np.clip(self.scale * 0.95, 0.15, 4.0))
-                self.status_msg = f"Scale = {self.scale:.2f}x"
-            elif k in (ord("="), ord("+")):
-                self.scale = float(np.clip(self.scale * 1.05, 0.15, 4.0))
-                self.status_msg = f"Scale = {self.scale:.2f}x"
-            elif k == ord("[") and len(self.stamps) > 1:
-                self.stamp_idx = (self.stamp_idx - 1) % len(self.stamps)
-                self.status_msg = f"Stamp: {self.stamps[self.stamp_idx].name}"
-            elif k == ord("]") and len(self.stamps) > 1:
-                self.stamp_idx = (self.stamp_idx + 1) % len(self.stamps)
-                self.status_msg = f"Stamp: {self.stamps[self.stamp_idx].name}"
-            elif k in (ord("f"), ord("F")):
-                print("  [自动匹配尺寸] 正在当前图中搜索最佳 scale/angle...")
-                ok, bs, ba, bsc = auto_fit_scale_angle(self.curr_gray, self.stamps[self.stamp_idx].mask)
-                if ok:
-                    self.scale, self.angle = bs, ba
-                    self.status_msg = f"Auto-fit s={bs:.2f} a={ba:+.1f} (NCC={bsc:.2f})"
-                    print(f"  [自动匹配成功] scale={bs:.2f}x, da={ba:+.1f}°, NCC={bsc:.3f}")
-                else:
-                    self.status_msg = f"Auto-fit low NCC={bsc:.2f}, use wheel"
-                    print(f"  [自动匹配得分偏低] NCC={bsc:.3f}，请用滚轮手动调整到贴合残影。")
-            elif k in (ord("n"), ord("N")):
-                if self.img_idx + 1 < len(self.images):
-                    self.load_image(self.img_idx + 1)
-                else:
-                    self.status_msg = "Already last image"
-            elif k in (ord("p"), ord("P")):
-                if self.img_idx - 1 >= 0:
-                    self.load_image(self.img_idx - 1)
-                else:
-                    self.status_msg = "Already first image"
+                self.dirty_set.discard(self.img_idx)
+                self.version += 1
+                self._curr_png_cache = (-1, b"")
+            return self._current_state_dict_locked()
 
-        cv2.destroyAllWindows()
-        return 0
+    def save_curr(self) -> Dict[str, object]:
+        with self.lock:
+            p = self.images[self.img_idx]
+            out_p = self._get_save_path(p)
+            ok = imwrite_unicode(out_p, self.curr_img)
+            if ok:
+                self.dirty_set.discard(self.img_idx)
+                self.saved_set.add(self.img_idx)
+                self._thumb_cache.pop(self.img_idx, None)
+                print(f"  [已保存] {out_p}")
+            else:
+                print(f"  [错误] 保存失败: {out_p}")
+            return {"ok": ok, "path": str(out_p), "state": self._current_state_dict_locked()}
 
+
+# ---------------------------------------------------------------------------
+# 单文件 HTML/CSS/JS 前端操作台
+# ---------------------------------------------------------------------------
+
+WEB_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Watermark Fix Workbench v2.0</title>
+<style>
+  :root {
+    --bg: #0c0f14;
+    --panel: #12161f;
+    --panel-2: #171d29;
+    --border: #252e40;
+    --text: #e9edf5;
+    --muted: #8b96ad;
+    --accent: #4f7cff;
+    --accent-h: #3b68f0;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  .app { display: grid; grid-template-rows: 46px 1fr 28px; grid-template-columns: 240px 1fr 278px; height: 100vh; }
+
+  /* Top bar */
+  .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 700; letter-spacing: .2px; margin-right: 6px; white-space: nowrap; }
+  .brand span { color: var(--accent); }
+  .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
+  .tool-group { display: flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+  .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: .12s; white-space: nowrap; }
+  .btn:hover:not(:disabled) { background: #292f3a; border-color: #3d4555; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-h); }
+  .btn.ok { background: #15803d; border-color: #16a34a; color: #fff; font-weight: 600; }
+  .btn.ok:hover:not(:disabled) { background: #16a34a; }
+  .btn.warn { background: #b45309; border-color: #d97706; color: #fff; }
+  .btn.tool { background: transparent; border-color: transparent; padding: 4px 9px; }
+  .btn.tool.active { background: var(--accent); color: #fff; }
+  .spacer { flex: 1; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+  .badge.save-copy { color: #fbbf24; border-color: #78350f; background: #451a03; }
+  .badge.dirty { color: #fb923c; border-color: #7c2d12; background: #431407; }
+  .badge.lama { color: #4ade80; border-color: #14532d; background: #052e16; }
+
+  /* Left sidebar */
+  .sidebar-left { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .side-head { padding: 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+  .search { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; color: var(--text); font-size: 12px; outline: none; user-select: text; }
+  .search:focus { border-color: var(--accent); }
+  .filter-tabs { display: flex; gap: 4px; }
+  .filter-tabs button { flex: 1; background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 3px 0; font-size: 11px; cursor: pointer; }
+  .filter-tabs button.active { background: var(--panel-2); color: var(--text); border-color: var(--accent); }
+  .img-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .img-item { display: grid; grid-template-columns: 38px 1fr; gap: 8px; align-items: center; padding: 5px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; }
+  .img-item:hover { background: var(--panel-2); }
+  .img-item.active { background: #1d2c44; border-color: var(--accent); }
+  .img-item img { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; background: #0b0d10; }
+  .img-meta { min-width: 0; }
+  .img-name { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .img-tags { display: flex; gap: 4px; margin-top: 2px; font-size: 10px; }
+  .tag { padding: 0 5px; border-radius: 3px; background: #262b35; color: var(--muted); }
+  .tag.saved { background: #14532d; color: #86efac; }
+  .tag.dirty { background: #7c2d12; color: #fdba74; }
+  .tag.um { background: #4c1d95; color: #ddd6fe; }
+
+  /* Center viewport */
+  .viewport { position: relative; background: #0d0f13; overflow: hidden; min-width: 0; min-height: 0; }
+  .viewport canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+  .busy-overlay { position: absolute; inset: 0; background: rgba(10, 12, 16, .35); display: none; align-items: center; justify-content: center; pointer-events: all; }
+  .busy-overlay.show { display: flex; }
+  .busy-pill { background: rgba(24, 27, 33, .95); border: 1px solid var(--border); padding: 9px 16px; border-radius: 99px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+  .spinner { width: 14px; height: 14px; border: 2px solid #3d4555; border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .toast { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: rgba(24, 27, 33, .96); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .18s; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+  .toast.show { opacity: 1; }
+  .compare-label { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.72); color: #fff; padding: 3px 9px; border-radius: 5px; font-size: 11px; display: none; pointer-events: none; }
+  .compare-label.show { display: block; }
+
+  /* Right inspector */
+  .sidebar-right { background: var(--panel); border-left: 1px solid var(--border); padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; }
+  .stamp-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .stamp-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .stamp-card.active { border-color: var(--accent); background: #19263a; }
+  .stamp-card img { width: 100%; height: 44px; object-fit: contain; background: #0c0d10; border-radius: 3px; }
+  .stamp-card span { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row label { font-size: 12px; color: #cfd5e2; }
+  .row .val { font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--accent); min-width: 48px; text-align: right; }
+  input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; cursor: pointer; }
+  .toggle-row input { accent-color: var(--accent); cursor: pointer; width: 15px; height: 15px; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+  .kbd { font-size: 10px; background: #0f1115; border: 1px solid #353b48; padding: 0 4px; border-radius: 3px; color: #aeb6c7; }
+  .hints { font-size: 11px; color: var(--muted); line-height: 1.65; }
+
+  /* Status bar */
+  .statusbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .statusbar b { color: var(--text); font-weight: 500; }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-thumb { background: #313744; border-radius: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">Watermark <span>Click-Fix</span></div>
+    <div class="tool-group">
+      <button class="btn tool active" data-tool="stamp" title="左键盖章对齐修补 (1)"><span data-i18n="t_stamp">盖章</span> <span class="kbd">1</span></button>
+      <button class="btn tool" data-tool="brush" title="自由圆笔刷涂抹 (2)"><span data-i18n="t_brush">笔刷</span> <span class="kbd">2</span></button>
+      <button class="btn tool" data-tool="rect" title="矩形框选修补 (3)"><span data-i18n="t_rect">矩形</span> <span class="kbd">3</span></button>
+      <button class="btn tool" data-tool="pan" title="抓手平移画布 (4 / 空格)"><span data-i18n="t_pan">抓手</span> <span class="kbd">4</span></button>
+    </div>
+    <div class="sep"></div>
+    <button class="btn" id="btnUndo" title="撤销 (Z)"><span data-i18n="undo">撤销</span> <span class="kbd">Z</span></button>
+    <button class="btn" id="btnRedo" title="重做 (Y)"><span data-i18n="redo">重做</span> <span class="kbd">Y</span></button>
+    <button class="btn" id="btnReset" title="重置到打开时状态 (R)" data-i18n="reset">重置</button>
+    <div class="sep"></div>
+    <button class="btn" id="btnCompare" title="点击切换分屏对比，或按住 \ 查看原图"><span data-i18n="cmp">原图对比</span> <span class="kbd">\</span></button>
+    <button class="btn" id="btnFit" title="重置缩放居中 (0)" data-i18n="fit">适应窗口</button>
+    <div class="spacer"></div>
+    <button class="btn" id="btnFixLang" style="min-width:50px;justify-content:center" title="Switch language / 切换语言">EN</button>
+    <span class="badge" id="backendBadge">lama</span>
+    <span class="badge" id="saveModeBadge">原地覆盖</span>
+    <span class="badge dirty" id="dirtyBadge" style="display:none">未保存</span>
+    <button class="btn" id="btnSave" title="保存当前图 (S)"><span data-i18n="save">保存</span> <span class="kbd">S</span></button>
+    <button class="btn ok" id="btnSaveNext" title="保存并下一张 (Enter)"><span data-i18n="save_next">保存并下一张</span> <span class="kbd">Enter</span></button>
+  </header>
+
+  <aside class="sidebar-left">
+    <div class="side-head">
+      <input class="search" id="searchInput" type="text" data-i18n-ph="search_ph" placeholder="搜索文件名..." />
+      <div class="filter-tabs" id="filterTabs">
+        <button class="active" data-filter="all" data-i18n="f_all">全部</button>
+        <button data-filter="dirty" data-i18n="f_dirty">未保存</button>
+        <button data-filter="unmatched" id="tabUnmatched" data-i18n="f_um">未匹配</button>
+      </div>
+    </div>
+    <div class="img-list" id="imgList"></div>
+  </aside>
+
+  <main class="viewport" id="viewport">
+    <canvas id="canvas"></canvas>
+    <div class="compare-label" id="compareLabel">原图预览（松开 \ 返回）</div>
+    <div class="busy-overlay" id="busy"><div class="busy-pill"><div class="spinner"></div><span id="busyText">正在修补...</span></div></div>
+    <div class="toast" id="toast"></div>
+  </main>
+
+  <aside class="sidebar-right">
+    <div class="card">
+      <div class="card-title">
+        <span data-i18n="sec_stamps">水印模板</span>
+        <span style="display:flex;gap:4px;align-items:center">
+          <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" title="在图上拉框提取新水印并保存到 stamps/" data-i18n="crop_stamp">+ 框选存模板</button>
+          <span style="color:#6d7588;font-size:10px">[ / ]</span>
+        </span>
+      </div>
+      <div class="stamp-grid" id="stampGrid"></div>
+      <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">自动匹配尺寸 / 角度</span> <span class="kbd">F</span></button>
+    </div>
+
+    <div class="card">
+      <div class="card-title" data-i18n="sec_params">模板与掩膜参数</div>
+      <div>
+        <div class="row"><label data-i18n="l_scale">缩放倍率</label><span class="val" id="valScale">1.00×</span></div>
+        <input type="range" id="rngScale" min="0.15" max="4.0" step="0.01" value="1.0" />
+      </div>
+      <div>
+        <div class="row"><label data-i18n="l_angle">旋转角度</label><span class="val" id="valAngle">0.0°</span></div>
+        <input type="range" id="rngAngle" min="-45" max="45" step="0.5" value="0" />
+      </div>
+      <div>
+        <div class="row"><label data-i18n="l_dilate">外扩像素 (Dilate)</label><span class="val" id="valDilate">3 px</span></div>
+        <input type="range" id="rngDilate" min="0" max="6" step="1" value="3" />
+      </div>
+      <div>
+        <div class="row"><label data-i18n="l_brush">画笔半径</label><span class="val" id="valBrush">12 px</span></div>
+        <input type="range" id="rngBrush" min="3" max="80" step="1" value="12" />
+      </div>
+      <label class="toggle-row"><span><span data-i18n="l_close">闭运算弥合细缝</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
+      <label class="toggle-row"><span><span data-i18n="l_snap">点击自动吸附 (Auto-Snap)</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
+    </div>
+
+    <div class="card">
+      <div class="card-title" data-i18n="sec_mode">修补模式</div>
+      <label class="toggle-row"><span><span data-i18n="l_queue">队列模式 (攒多处一次修)</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
+      <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">执行队列修补</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
+      <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">清空待修蒙版</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title" data-i18n="sec_nav">导航与操作</div>
+      <div class="btn-row">
+        <button class="btn" id="btnPrev">← <span data-i18n="prev">上一张</span> <span class="kbd">P</span></button>
+        <button class="btn" id="btnNext"><span data-i18n="next">下一张</span> <span class="kbd">N</span> →</button>
+      </div>
+      <div class="btn-row-3">
+        <button class="btn" id="btnZoomOut" data-i18n="z_out">缩小</button>
+        <button class="btn" id="btnZoom1">100%</button>
+        <button class="btn" id="btnZoomIn" data-i18n="z_in">放大</button>
+      </div>
+      <button class="btn" id="btnShutdown" style="color:#f87171; border-color:#4c1d1d;" data-i18n="shutdown">退出本地服务</button>
+    </div>
+
+    <div class="card hints">
+      <b>快捷键速查：</b><br/>
+      • 滚轮：缩放画面（<span class="kbd">Alt</span>+滚轮缩放模板，<span class="kbd">Shift</span>+滚轮调笔刷）<br/>
+      • 中键拖拽 / 按住 <span class="kbd">Space</span>：平移画布<br/>
+      • 盖章模式下<b>右键拖拽</b>：直接涂抹/框选<br/>
+      • 模板可自由拖出灰框外对齐边缘截断水印<br/>
+      • <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转 1°（加 Shift 旋转 5°）<br/>
+      • 按住 <span class="kbd">\</span> 看原图；点击「原图对比」切换分屏滑块
+    </div>
+  </aside>
+
+  <footer class="statusbar">
+    <span>图片: <b id="stFile">-</b></span>
+    <span>尺寸: <b id="stDim">-</b></span>
+    <span>坐标: <b id="stCoord">-</b></span>
+    <span>视图: <b id="stZoom">100%</b></span>
+    <span style="flex:1"></span>
+    <span id="stMsg">就绪</span>
+  </footer>
+</div>
+
+<script>
+const TOKEN = __TOKEN__;
+const API_BASE = __API_BASE__;
+const apiUrl = (p) => API_BASE + p;
+if (API_BASE) {
+  const _sb = document.getElementById("btnShutdown");
+  if (_sb) _sb.style.display = "none";
+  const _lb = document.getElementById("btnFixLang");
+  if (_lb) _lb.style.display = "none";
+}
+const FIX_I18N = {
+  zh: {
+    t_stamp: "盖章", t_brush: "笔刷", t_rect: "矩形", t_pan: "抓手",
+    undo: "撤销", redo: "重做", reset: "重置", cmp: "原图对比", fit: "适应窗口",
+    save: "保存", save_next: "保存并下一张", search_ph: "搜索文件名...",
+    f_all: "全部", f_dirty: "未保存", f_um: "未匹配",
+    sec_stamps: "水印模板", crop_stamp: "+ 框选存模板", auto_fit: "自动匹配尺寸 / 角度",
+    sec_params: "模板与掩膜参数", l_scale: "缩放倍率", l_angle: "旋转角度", l_dilate: "外扩像素 (Dilate)", l_brush: "画笔半径",
+    l_close: "闭运算弥合细缝", l_snap: "点击自动吸附 (Auto-Snap)",
+    sec_mode: "修补模式", l_queue: "队列模式 (攒多处一次修)", flush: "执行队列修补", clear_q: "清空待修蒙版",
+    sec_nav: "导航与操作", prev: "上一张", next: "下一张", z_out: "缩小", z_in: "放大", shutdown: "退出本地服务",
+  },
+  en: {
+    t_stamp: "Stamp", t_brush: "Brush", t_rect: "Rect", t_pan: "Pan",
+    undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
+    save: "Save", save_next: "Save & Next", search_ph: "Search files...",
+    f_all: "All", f_dirty: "Dirty", f_um: "Unmatched",
+    sec_stamps: "Templates", crop_stamp: "+ Crop Stamp", auto_fit: "Auto-fit Scale / Angle",
+    sec_params: "Stamp & Mask", l_scale: "Scale", l_angle: "Rotation", l_dilate: "Dilate", l_brush: "Brush radius",
+    l_close: "Morph close gaps", l_snap: "Auto-snap on click",
+    sec_mode: "Repair Mode", l_queue: "Queue mode (batch mask)", flush: "Apply Queue", clear_q: "Clear Mask",
+    sec_nav: "Navigation", prev: "Prev", next: "Next", z_out: "Zoom -", z_in: "Zoom +", shutdown: "Stop Server",
+  },
+};
+let fixLang = localStorage.getItem("wm_lang") || "zh";
+function applyFixLang(nextLang) {
+  fixLang = nextLang === "en" ? "en" : "zh";
+  const dict = FIX_I18N[fixLang];
+  document.querySelectorAll("[data-i18n]").forEach((el) => { if (dict[el.dataset.i18n]) el.textContent = dict[el.dataset.i18n]; });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { if (dict[el.dataset.i18nPh]) el.placeholder = dict[el.dataset.i18nPh]; });
+  const lb = document.getElementById("btnFixLang");
+  if (lb) lb.textContent = fixLang === "en" ? "中文" : "EN";
+}
+const _btnFixLang = document.getElementById("btnFixLang");
+if (_btnFixLang) _btnFixLang.onclick = () => {
+  const nl = fixLang === "en" ? "zh" : "en";
+  localStorage.setItem("wm_lang", nl);
+  applyFixLang(nl);
+};
+applyFixLang(fixLang);
+const state = {
+  thumbRev: 1,
+  images: [],
+  stamps: [],
+  curr: null,       // {idx, name, save_name, w, h, version, undo_count, redo_count, dirty, saved, backend}
+  tool: "stamp",    // stamp | brush | rect | pan
+  filter: "all",
+  search: "",
+  stampIdx: 0,
+  scale: 1.0,
+  angle: 0.0,
+  dilate: 3,
+  close: true,
+  brushRadius: 12,
+  autoSnap: true,
+  queueMode: false,
+  margin: 120,
+  zoom: 1.0,
+  cx: 0,
+  cy: 0,
+  cursorImg: null,
+  currImgEl: null,
+  origImgEl: null,
+  stampMaskEl: null,
+  stampMaskW: 0,
+  stampMaskH: 0,
+  stampMaskKey: "",
+  // Pending mask (full image res offscreen canvas)
+  maskCanvas: document.createElement("canvas"),
+  maskCtx: null,
+  hasMask: false,
+  // Temp brush stroke for INSTANT mode
+  tmpCanvas: document.createElement("canvas"),
+  tmpCtx: null,
+  // Interactions
+  panning: false,
+  spaceHeld: false,
+  panStartX: 0,
+  panStartY: 0,
+  panStartCx: 0,
+  panStartCy: 0,
+  drawing: false,
+  drawTool: "brush",
+  lastPt: null,
+  rectStart: null,
+  rectEnd: null,
+  // Compare
+  holdCompare: false,
+  splitCompare: false,
+  splitPos: 0.5,
+  draggingSplit: false,
+  busy: false,
+};
+state.maskCtx = state.maskCanvas.getContext("2d", { willReadFrequently: true });
+state.tmpCtx = state.tmpCanvas.getContext("2d");
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas");
+const ctx = canvas.getContext("2d");
+const vp = $("viewport");
+
+let toastTimer = null;
+function toast(msg, ms = 2200) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+}
+function setBusy(on, text = "正在修补...") {
+  state.busy = on;
+  $("busyText").textContent = text;
+  $("busy").classList.toggle("show", on);
+}
+async function apiPost(url, body = {}) {
+  const res = await fetch(apiUrl(url), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Token": TOKEN },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+function loadImageEl(url) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = reject;
+    im.src = url;
+  });
+}
+
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const r = vp.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(r.width * dpr));
+  canvas.height = Math.max(1, Math.round(r.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  render();
+}
+window.addEventListener("resize", resizeCanvas);
+
+function fitView() {
+  if (!state.curr) return;
+  const r = vp.getBoundingClientRect();
+  const tw = state.curr.w + state.margin * 2;
+  const th = state.curr.h + state.margin * 2;
+  state.zoom = Math.max(0.15, Math.min(2.0, (r.width - 20) / tw, (r.height - 20) / th));
+  state.cx = state.curr.w / 2;
+  state.cy = state.curr.h / 2;
+  updateStatus();
+  render();
+}
+function setZoomCentered(newZ, anchorX = null, anchorY = null) {
+  if (!state.curr) return;
+  newZ = Math.max(0.15, Math.min(8.0, newZ));
+  if (anchorX !== null && anchorY !== null) {
+    const ratio = state.zoom / newZ;
+    state.zoom = newZ;
+    state.cx = anchorX + (state.cx - anchorX) * ratio;
+    state.cy = anchorY + (state.cy - anchorY) * ratio;
+  } else {
+    state.zoom = newZ;
+  }
+  clampView();
+  updateStatus();
+  render();
+}
+function clampView() {
+  if (!state.curr) return;
+  const m = state.margin + 80;
+  state.cx = Math.max(-m, Math.min(state.curr.w + m, state.cx));
+  state.cy = Math.max(-m, Math.min(state.curr.h + m, state.cy));
+}
+
+function screenToImg(clientX, clientY) {
+  const r = vp.getBoundingClientRect();
+  const sx = clientX - r.left;
+  const sy = clientY - r.top;
+  return {
+    x: state.cx + (sx - r.width / 2) / state.zoom,
+    y: state.cy + (sy - r.height / 2) / state.zoom,
+    sx, sy, vw: r.width, vh: r.height,
+  };
+}
+function imgToScreen(ix, iy) {
+  const r = vp.getBoundingClientRect();
+  return {
+    x: (ix - state.cx) * state.zoom + r.width / 2,
+    y: (iy - state.cy) * state.zoom + r.height / 2,
+  };
+}
+
+let maskFetchTimer = null;
+function scheduleStampMask() {
+  clearTimeout(maskFetchTimer);
+  maskFetchTimer = setTimeout(fetchStampMask, 40);
+}
+async function fetchStampMask() {
+  if (!state.stamps.length) return;
+  const key = `${state.stampIdx}_${state.scale.toFixed(3)}_${state.angle.toFixed(1)}_${state.dilate}_${state.close?1:0}`;
+  if (key === state.stampMaskKey && state.stampMaskEl) return;
+  const url = apiUrl(`/api/stamp_mask?stamp=${state.stampIdx}&scale=${state.scale.toFixed(3)}&angle=${state.angle.toFixed(1)}&dilate=${state.dilate}&close=${state.close?1:0}`);
+  const res = await fetch(url);
+  if (!res.ok) return;
+  const mw = parseInt(res.headers.get("X-Mask-W") || "0", 10);
+  const mh = parseInt(res.headers.get("X-Mask-H") || "0", 10);
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const im = await loadImageEl(objUrl);
+  if (state.stampMaskEl && state.stampMaskEl.dataset && state.stampMaskEl.dataset.url) {
+    URL.revokeObjectURL(state.stampMaskEl.dataset.url);
+  }
+  im.dataset.url = objUrl;
+  state.stampMaskEl = im;
+  state.stampMaskW = mw || im.width;
+  state.stampMaskH = mh || im.height;
+  state.stampMaskKey = key;
+  render();
+}
+
+function clearPendingMask() {
+  if (!state.curr) return;
+  state.maskCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+  state.hasMask = false;
+  updateQueueUI();
+  render();
+}
+function countMaskPixels() {
+  if (!state.hasMask || !state.curr) return 0;
+  const d = state.maskCtx.getImageData(0, 0, state.curr.w, state.curr.h).data;
+  let c = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 20) c++;
+  return c;
+}
+function updateQueueUI() {
+  const show = state.queueMode || state.hasMask;
+  $("btnFlush").style.display = show ? "" : "none";
+  $("btnClearQueue").style.display = show ? "" : "none";
+  $("queuePx").textContent = state.hasMask ? countMaskPixels().toLocaleString() : "0";
+}
+
+function render() {
+  const r = vp.getBoundingClientRect();
+  const vw = r.width, vh = r.height;
+  ctx.clearRect(0, 0, vw, vh);
+  ctx.fillStyle = "#0d0f13";
+  ctx.fillRect(0, 0, vw, vh);
+  if (!state.curr || !state.currImgEl) return;
+
+  const W = state.curr.w, H = state.curr.h;
+  const tl = imgToScreen(0, 0);
+  const drawW = W * state.zoom, drawH = H * state.zoom;
+
+  // Outer margin guide box
+  const m = state.margin;
+  const mtl = imgToScreen(-m, -m);
+  ctx.fillStyle = "#161920";
+  ctx.fillRect(mtl.x, mtl.y, (W + 2 * m) * state.zoom, (H + 2 * m) * state.zoom);
+  ctx.strokeStyle = "#262b35";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 5]);
+  ctx.strokeRect(mtl.x, mtl.y, (W + 2 * m) * state.zoom, (H + 2 * m) * state.zoom);
+  ctx.setLineDash([]);
+
+  // Crisp image scaling when zoomed in
+  ctx.imageSmoothingEnabled = state.zoom < 2.2;
+
+  // Base image (or hold-compare original)
+  const useOrigFull = state.holdCompare && state.origImgEl;
+  ctx.drawImage(useOrigFull ? state.origImgEl : state.currImgEl, tl.x, tl.y, drawW, drawH);
+
+  // Split-screen compare mode
+  if (state.splitCompare && !state.holdCompare && state.origImgEl) {
+    const sx = vw * state.splitPos;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, sx, vh);
+    ctx.clip();
+    ctx.drawImage(state.origImgEl, tl.x, tl.y, drawW, drawH);
+    ctx.restore();
+    ctx.strokeStyle = "#3b82f6";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, vh); ctx.stroke();
+    ctx.fillStyle = "rgba(0,0,0,.68)";
+    ctx.fillRect(sx - 54, 12, 46, 20);
+    ctx.fillRect(sx + 8, 12, 46, 20);
+    ctx.fillStyle = "#fff"; ctx.font = "11px sans-serif";
+    ctx.fillText("原图", sx - 42, 26);
+    ctx.fillText("修复后", sx + 14, 26);
+  }
+
+  // Real image border frame
+  ctx.strokeStyle = "#6a7385";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(tl.x, tl.y, drawW, drawH);
+
+  // Pending queue mask overlay (green)
+  if (state.hasMask) {
+    ctx.save();
+    ctx.globalAlpha = 0.52;
+    ctx.drawImage(state.maskCanvas, tl.x, tl.y, drawW, drawH);
+    ctx.restore();
+  }
+  // Active instant brush stroke overlay
+  if (state.drawing && state.drawTool === "brush" && !state.queueMode) {
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(state.tmpCanvas, tl.x, tl.y, drawW, drawH);
+    ctx.restore();
+  }
+  // Active rect preview
+  if (state.drawing && (state.drawTool === "rect" || state.drawTool === "crop_stamp") && state.rectStart && state.rectEnd) {
+    const p1 = imgToScreen(state.rectStart.x, state.rectStart.y);
+    const p2 = imgToScreen(state.rectEnd.x, state.rectEnd.y);
+    const rx = Math.min(p1.x, p2.x), ry = Math.min(p1.y, p2.y);
+    const rw = Math.abs(p2.x - p1.x), rh = Math.abs(p2.y - p1.y);
+    const isCrop = state.drawTool === "crop_stamp";
+    ctx.fillStyle = isCrop ? "rgba(245, 158, 11, 0.22)" : "rgba(34, 197, 94, 0.25)";
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = isCrop ? "#f59e0b" : "#22c55e";
+    ctx.lineWidth = 1.8;
+    if (isCrop) ctx.setLineDash([6, 4]);
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.setLineDash([]);
+  }
+
+  // Cursor overlays
+  if (state.cursorImg && !state.panning && !state.spaceHeld && !state.draggingSplit) {
+    const cp = state.cursorImg;
+    if (state.tool === "stamp" && !state.drawing && state.stampMaskEl) {
+      const mw = state.stampMaskW || state.stampMaskEl.width;
+      const mh = state.stampMaskH || state.stampMaskEl.height;
+      const ox = cp.x - mw / 2;
+      const oy = cp.y - mh / 2;
+      const stPos = imgToScreen(ox, oy);
+      ctx.drawImage(state.stampMaskEl, stPos.x, stPos.y, mw * state.zoom, mh * state.zoom);
+      const sc = imgToScreen(cp.x, cp.y);
+      ctx.strokeStyle = "#ffff00";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sc.x - 8, sc.y); ctx.lineTo(sc.x + 8, sc.y);
+      ctx.moveTo(sc.x, sc.y - 8); ctx.lineTo(sc.x, sc.y + 8);
+      ctx.stroke();
+    } else if (state.tool === "brush" || (state.drawing && state.drawTool === "brush")) {
+      const sc = imgToScreen(cp.x, cp.y);
+      ctx.strokeStyle = "#4ade80";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, state.brushRadius * state.zoom, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+}
+
+function updateStatus(msg = null) {
+  if (state.curr) {
+    $("stFile").textContent = `[${state.curr.idx + 1}/${state.images.length}] ${state.curr.name}`;
+    $("stDim").textContent = `${state.curr.w}×${state.curr.h}`;
+    $("dirtyBadge").style.display = state.curr.dirty ? "" : "none";
+    $("btnUndo").disabled = state.curr.undo_count === 0;
+    $("btnRedo").disabled = state.curr.redo_count === 0;
+    $("backendBadge").textContent = state.curr.backend || "lama";
+    $("backendBadge").classList.toggle("lama", state.curr.backend === "lama");
+  }
+  $("stZoom").textContent = `${Math.round(state.zoom * 100)}%`;
+  if (msg !== null) $("stMsg").textContent = msg;
+}
+
+function syncListItem(curr) {
+  const item = state.images[curr.idx];
+  if (item) {
+    item.dirty = curr.dirty;
+    item.saved = curr.saved;
+  }
+  renderImageList();
+}
+
+function renderImageList() {
+  const list = $("imgList");
+  const q = state.search.trim().toLowerCase();
+  list.innerHTML = "";
+  let unmatchedCount = 0;
+  for (const it of state.images) if (it.unmatched) unmatchedCount++;
+  $("tabUnmatched").textContent = unmatchedCount ? `未匹配(${unmatchedCount})` : "未匹配";
+
+  for (const it of state.images) {
+    if (state.filter === "dirty" && !it.dirty) continue;
+    if (state.filter === "unmatched" && !it.unmatched) continue;
+    if (q && !it.name.toLowerCase().includes(q)) continue;
+    const div = document.createElement("div");
+    div.className = "img-item" + (state.curr && state.curr.idx === it.idx ? " active" : "");
+    div.innerHTML = `
+      <img loading="lazy" src="${apiUrl(`/api/thumb?idx=${it.idx}&v=${state.thumbRev}_${it.saved ? 2 : 1}`)}" />
+      <div class="img-meta">
+        <div class="img-name" title="${it.name}">${it.idx + 1}. ${it.name}</div>
+        <div class="img-tags">
+          ${it.saved ? '<span class="tag saved">已保存</span>' : ""}
+          ${it.dirty ? '<span class="tag dirty">未保存</span>' : ""}
+          ${it.unmatched ? '<span class="tag um">未匹配</span>' : ""}
+        </div>
+      </div>`;
+    div.onclick = () => switchImage(it.idx);
+    list.appendChild(div);
+  }
+}
+
+function renderStamps() {
+  const grid = $("stampGrid");
+  grid.innerHTML = "";
+  state.stamps.forEach((st, i) => {
+    const d = document.createElement("div");
+    d.className = "stamp-card" + (i === state.stampIdx ? " active" : "");
+    d.title = `${st.name} (${st.desc}, 占比 ${(st.fill * 100).toFixed(1)}%)`;
+    d.innerHTML = `<img src="${st.thumb}" /><span>${st.name}</span>`;
+    d.onclick = () => selectStamp(i);
+    grid.appendChild(d);
+  });
+}
+
+function selectStamp(i) {
+  if (!state.stamps.length) return;
+  state.stampIdx = (i + state.stamps.length) % state.stamps.length;
+  renderStamps();
+  scheduleStampMask();
+  updateStatus(`模板: ${state.stamps[state.stampIdx].name}`);
+}
+
+function setTool(t) {
+  state.tool = t;
+  document.querySelectorAll(".btn.tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === t));
+  if (t !== "crop_stamp" && $("btnCropStamp")) $("btnCropStamp").classList.remove("active");
+  canvas.style.cursor = t === "pan" ? "grab" : (t === "brush" ? "none" : "crosshair");
+  render();
+}
+
+function syncControls() {
+  $("rngScale").value = state.scale;
+  $("valScale").textContent = `${state.scale.toFixed(2)}×`;
+  $("rngAngle").value = state.angle;
+  $("valAngle").textContent = `${state.angle >= 0 ? "+" : ""}${state.angle.toFixed(1)}°`;
+  $("rngDilate").value = state.dilate;
+  $("valDilate").textContent = `${state.dilate} px`;
+  $("rngBrush").value = state.brushRadius;
+  $("valBrush").textContent = `${state.brushRadius} px`;
+  $("chkClose").checked = state.close;
+  $("chkSnap").checked = state.autoSnap;
+  $("chkQueue").checked = state.queueMode;
+  updateQueueUI();
+}
+
+async function refreshCurrImages(resetOrig = false) {
+  const v = state.curr.version;
+  state.currImgEl = await loadImageEl(apiUrl(`/api/image/curr?v=${v}`));
+  if (resetOrig || !state.origImgEl) {
+    state.origImgEl = await loadImageEl(apiUrl(`/api/image/orig?idx=${state.curr.idx}&t=${Date.now()}`));
+  }
+}
+
+async function switchImage(idx) {
+  if (state.busy) return;
+  if (state.curr && state.curr.dirty && idx !== state.curr.idx) {
+    if (!confirm("当前图片还有未保存改动，确定直接切换吗？")) return;
+  }
+  setBusy(true, "加载图片...");
+  try {
+    state.curr = await apiPost("/api/load_image", { idx });
+    state.maskCanvas.width = state.curr.w;
+    state.maskCanvas.height = state.curr.h;
+    state.tmpCanvas.width = state.curr.w;
+    state.tmpCanvas.height = state.curr.h;
+    clearPendingMask();
+    await refreshCurrImages(true);
+    fitView();
+    syncListItem(state.curr);
+    updateStatus(`已打开 ${state.curr.name}`);
+  } catch (e) {
+    toast("加载失败: " + e.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function doAutoFit() {
+  if (state.busy || !state.curr) return;
+  setBusy(true, "自动匹配尺寸与角度...");
+  try {
+    const r = await apiPost("/api/auto_fit", { stamp_idx: state.stampIdx });
+    if (r.ok) {
+      state.scale = r.scale;
+      state.angle = r.angle;
+      syncControls();
+      await fetchStampMask();
+      const msg = `匹配成功: scale=${r.scale.toFixed(2)}×, angle=${r.angle >= 0 ? "+" : ""}${r.angle.toFixed(1)}°, NCC=${r.ncc.toFixed(2)}`;
+      toast(msg); updateStatus(msg);
+    } else {
+      toast(`得分偏低 (NCC=${r.ncc.toFixed(2)})，请手动微调`);
+      updateStatus(`Auto-fit NCC=${r.ncc.toFixed(2)}`);
+    }
+  } finally {
+    setBusy(false);
+  }
+}
+
+function drawBrushSegment(tCtx, p1, p2) {
+  tCtx.strokeStyle = "#22c55e";
+  tCtx.fillStyle = "#22c55e";
+  tCtx.lineWidth = state.brushRadius * 2;
+  tCtx.lineCap = "round";
+  tCtx.lineJoin = "round";
+  tCtx.beginPath();
+  tCtx.moveTo(p1.x, p1.y);
+  tCtx.lineTo(p2.x, p2.y);
+  tCtx.stroke();
+}
+
+function drawRectOnMask(tCtx, p1, p2) {
+  const x1 = Math.max(0, Math.min(state.curr.w, Math.min(p1.x, p2.x)));
+  const y1 = Math.max(0, Math.min(state.curr.h, Math.min(p1.y, p2.y)));
+  const x2 = Math.max(0, Math.min(state.curr.w, Math.max(p1.x, p2.x)));
+  const y2 = Math.max(0, Math.min(state.curr.h, Math.max(p1.y, p2.y)));
+  if (x2 > x1 && y2 > y1) {
+    tCtx.fillStyle = "#22c55e";
+    tCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
+  }
+}
+
+async function applyMaskCanvas(mCanvas, label) {
+  if (state.busy || !state.curr) return;
+  setBusy(true, `${label} 修补中...`);
+  try {
+    const b64 = mCanvas.toDataURL("image/png");
+    const r = await apiPost("/api/apply_mask", { mask_b64: b64 });
+    state.curr = r.state;
+    await refreshCurrImages(false);
+    syncListItem(state.curr);
+    updateStatus(`已修补 ${r.pixels} px (${r.backend}, ${r.ms}ms)`);
+  } catch (e) {
+    toast("修补失败: " + e.message);
+  } finally {
+    setBusy(false);
+    render();
+  }
+}
+
+async function flushQueue() {
+  if (!state.hasMask) return toast("队列为空");
+  await applyMaskCanvas(state.maskCanvas, "队列批量");
+  clearPendingMask();
+}
+
+async function handleStampClick(ix, iy) {
+  if (state.busy || !state.curr) return;
+  if (state.queueMode) {
+    const r = await apiPost("/api/stamp_action", {
+      stamp_idx: state.stampIdx, cx: ix, cy: iy,
+      scale: state.scale, angle: state.angle, dilate: state.dilate,
+      close: state.close, auto_snap: state.autoSnap, heal: false,
+    });
+    if (state.stampMaskEl) {
+      const mw = state.stampMaskW || state.stampMaskEl.width;
+      const mh = state.stampMaskH || state.stampMaskEl.height;
+      state.maskCtx.save();
+      state.maskCtx.drawImage(state.stampMaskEl, r.tx - mw / 2, r.ty - mh / 2, mw, mh);
+      state.maskCtx.restore();
+      state.hasMask = true;
+      updateQueueUI();
+      render();
+    }
+    const snapTxt = r.snapped ? `吸附(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `click NCC=${r.ncc0}`;
+    updateStatus(`已加入队列 (${r.tx},${r.ty}) · ${snapTxt}`);
+    return;
+  }
+
+  setBusy(true, "盖章修补中...");
+  try {
+    const r = await apiPost("/api/stamp_action", {
+      stamp_idx: state.stampIdx, cx: ix, cy: iy,
+      scale: state.scale, angle: state.angle, dilate: state.dilate,
+      close: state.close, auto_snap: state.autoSnap, heal: true,
+    });
+    state.curr = r.state;
+    await refreshCurrImages(false);
+    syncListItem(state.curr);
+    const snapTxt = r.snapped ? `吸附(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `NCC=${r.ncc0}`;
+    updateStatus(`修补完成 ${r.pixels}px (${r.backend||"-"}, ${r.ms||0}ms) · ${snapTxt}`);
+  } catch (e) {
+    toast("盖章失败: " + e.message);
+  } finally {
+    setBusy(false);
+    render();
+  }
+}
+
+async function doUndo() {
+  if (state.hasMask) { clearPendingMask(); return toast("已清空待修蒙版"); }
+  if (state.busy || !state.curr || state.curr.undo_count === 0) return;
+  state.curr = await apiPost("/api/undo");
+  await refreshCurrImages(false);
+  syncListItem(state.curr);
+  updateStatus(`已撤销（剩余 ${state.curr.undo_count} 步）`);
+  render();
+}
+async function doRedo() {
+  if (state.busy || !state.curr || state.curr.redo_count === 0) return;
+  state.curr = await apiPost("/api/redo");
+  await refreshCurrImages(false);
+  syncListItem(state.curr);
+  updateStatus("已重做");
+  render();
+}
+async function doReset() {
+  if (state.busy || !state.curr) return;
+  clearPendingMask();
+  state.curr = await apiPost("/api/reset");
+  await refreshCurrImages(false);
+  syncListItem(state.curr);
+  toast("已重置为打开时原图");
+  render();
+}
+async function doSave(nextAfter = false) {
+  if (state.busy || !state.curr) return;
+  setBusy(true, "保存中...");
+  let ok = false;
+  try {
+    const r = await apiPost("/api/save");
+    state.curr = r.state;
+    ok = r.ok;
+    syncListItem(state.curr);
+    if (ok) {
+      toast(`已保存: ${state.curr.save_name}`);
+      updateStatus(`已保存 ${r.path}`);
+      if (API_BASE && window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: "fix_saved", name: state.curr.name }, "*");
+      }
+    }
+    else toast("保存失败");
+  } finally {
+    setBusy(false);
+  }
+  if (ok && nextAfter && state.curr.idx + 1 < state.images.length) {
+    await switchImage(state.curr.idx + 1);
+  }
+}
+
+// Mouse interactions
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("mousedown", (e) => {
+  if (!state.curr || state.busy) return;
+  const pt = screenToImg(e.clientX, e.clientY);
+
+  // Split compare divider drag
+  if (state.splitCompare && Math.abs(pt.sx - pt.vw * state.splitPos) < 10 && e.button === 0) {
+    state.draggingSplit = true;
+    return;
+  }
+
+  // Pan: middle button, Space+left, or Pan tool
+  if (e.button === 1 || state.tool === "pan" || (e.button === 0 && state.spaceHeld)) {
+    state.panning = true;
+    state.panStartX = e.clientX; state.panStartY = e.clientY;
+    state.panStartCx = state.cx; state.panStartCy = state.cy;
+    canvas.style.cursor = "grabbing";
+    return;
+  }
+
+  // Right drag always draws (brush or rect)
+  const isRight = e.button === 2;
+  if (isRight || (e.button === 0 && (state.tool === "brush" || state.tool === "rect" || state.tool === "crop_stamp"))) {
+    state.drawing = true;
+    state.drawTool = (!isRight && state.tool === "crop_stamp") ? "crop_stamp" : ((state.tool === "rect") ? "rect" : "brush");
+    const cpt = { x: Math.max(0, Math.min(state.curr.w - 1, pt.x)), y: Math.max(0, Math.min(state.curr.h - 1, pt.y)) };
+    if (state.drawTool === "rect" || state.drawTool === "crop_stamp") {
+      state.rectStart = cpt; state.rectEnd = cpt;
+    } else {
+      state.lastPt = cpt;
+      if (!state.queueMode) {
+        state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+        drawBrushSegment(state.tmpCtx, cpt, cpt);
+      } else {
+        drawBrushSegment(state.maskCtx, cpt, cpt);
+        state.hasMask = true;
+      }
+    }
+    render();
+    return;
+  }
+
+  if (e.button === 0 && state.tool === "stamp") {
+    handleStampClick(Math.round(pt.x), Math.round(pt.y));
+  }
+});
+
+window.addEventListener("mousemove", (e) => {
+  if (!state.curr) return;
+  const pt = screenToImg(e.clientX, e.clientY);
+  state.cursorImg = { x: pt.x, y: pt.y };
+  $("stCoord").textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)}`;
+
+  if (state.draggingSplit) {
+    state.splitPos = Math.max(0.05, Math.min(0.95, pt.sx / pt.vw));
+    render();
+    return;
+  }
+  if (state.panning) {
+    state.cx = state.panStartCx - (e.clientX - state.panStartX) / state.zoom;
+    state.cy = state.panStartCy - (e.clientY - state.panStartY) / state.zoom;
+    clampView();
+    render();
+    return;
+  }
+  if (state.drawing) {
+    const cpt = { x: Math.max(0, Math.min(state.curr.w - 1, pt.x)), y: Math.max(0, Math.min(state.curr.h - 1, pt.y)) };
+    if (state.drawTool === "rect") {
+      state.rectEnd = cpt;
+    } else {
+      const targetCtx = state.queueMode ? state.maskCtx : state.tmpCtx;
+      drawBrushSegment(targetCtx, state.lastPt || cpt, cpt);
+      state.lastPt = cpt;
+      if (state.queueMode) state.hasMask = true;
+    }
+  }
+  render();
+});
+
+window.addEventListener("mouseup", async () => {
+  if (state.draggingSplit) { state.draggingSplit = false; return; }
+  if (state.panning) {
+    state.panning = false;
+    canvas.style.cursor = state.tool === "pan" || state.spaceHeld ? "grab" : (state.tool === "brush" ? "none" : "crosshair");
+    return;
+  }
+  if (!state.drawing) return;
+  state.drawing = false;
+
+  if (state.drawTool === "crop_stamp" && state.rectStart && state.rectEnd) {
+    const p1 = state.rectStart, p2 = state.rectEnd;
+    state.rectStart = null; state.rectEnd = null;
+    $("btnCropStamp").classList.remove("active");
+    const x1 = Math.round(Math.min(p1.x, p2.x)), y1 = Math.round(Math.min(p1.y, p2.y));
+    const x2 = Math.round(Math.max(p1.x, p2.x)), y2 = Math.round(Math.max(p1.y, p2.y));
+    if (x2 - x1 >= 16 && y2 - y1 >= 12) {
+      const defName = `wm_${Date.now() % 100000}`;
+      const nm = prompt("输入新模板名称（将提取为透明 PNG 并存入 stamps/）：", defName);
+      if (nm !== null) {
+        setBusy(true, "提取水印模板...");
+        try {
+          const r = await apiPost("/api/save_stamp", { name: nm, x1, y1, x2, y2 });
+          if (r.ok) {
+            state.stamps = r.stamps;
+            state.stampIdx = r.new_idx;
+            state.stampMaskKey = "";
+            renderStamps();
+            setTool("stamp");
+            await fetchStampMask();
+            toast(`已存模板 ${r.file}（${r.w}x${r.h}, ${(r.fill*100).toFixed(1)}%）并切换为当前盖章`, 3600);
+            if (API_BASE && window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: "fix_stamp_added", file: r.file }, "*");
+            }
+          } else {
+            toast(r.error || "提取失败", 3800);
+          }
+        } catch (e) {
+          toast("保存模板失败: " + e.message, 3400);
+        } finally {
+          setBusy(false);
+        }
+      }
+    }
+    if (state.tool === "crop_stamp") setTool("stamp");
+    render();
+    return;
+  }
+
+  if (state.drawTool === "rect" && state.rectStart && state.rectEnd) {
+    const p1 = state.rectStart, p2 = state.rectEnd;
+    state.rectStart = null; state.rectEnd = null;
+    if (state.queueMode) {
+      drawRectOnMask(state.maskCtx, p1, p2);
+      state.hasMask = true;
+      updateQueueUI();
+      render();
+    } else {
+      state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+      drawRectOnMask(state.tmpCtx, p1, p2);
+      await applyMaskCanvas(state.tmpCanvas, "矩形框");
+      state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+    }
+  } else if (state.drawTool === "brush") {
+    state.lastPt = null;
+    if (state.queueMode) {
+      updateQueueUI();
+      render();
+    } else {
+      await applyMaskCanvas(state.tmpCanvas, "画笔");
+      state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+    }
+  }
+});
+
+canvas.addEventListener("mouseleave", () => { state.cursorImg = null; render(); });
+
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  if (!state.curr) return;
+  const up = e.deltaY < 0;
+  if (e.altKey) {
+    const factor = e.ctrlKey ? (up ? 1.02 : 0.98) : (up ? 1.05 : 0.95);
+    state.scale = Math.max(0.15, Math.min(4.0, +(state.scale * factor).toFixed(3)));
+    syncControls(); scheduleStampMask();
+  } else if (e.shiftKey) {
+    state.brushRadius = Math.max(3, Math.min(80, state.brushRadius + (up ? 2 : -2)));
+    syncControls(); render();
+  } else {
+    const pt = screenToImg(e.clientX, e.clientY);
+    setZoomCentered(state.zoom * (up ? 1.18 : 0.85), pt.x, pt.y);
+  }
+}, { passive: false });
+
+// Keyboard shortcuts
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type === "text") return;
+  const k = e.key;
+  if (k === " " && !state.queueMode) {
+    e.preventDefault();
+    state.spaceHeld = true;
+    canvas.style.cursor = "grab";
+    return;
+  }
+  if (k === " " && state.queueMode) { e.preventDefault(); flushQueue(); return; }
+  if (k === "\\") { state.holdCompare = true; $("compareLabel").classList.add("show"); render(); return; }
+  if (k === "1") setTool("stamp");
+  else if (k === "2") setTool("brush");
+  else if (k === "3") setTool("rect");
+  else if (k === "4") setTool("pan");
+  else if (k === "0") fitView();
+  else if (k === "z" || k === "Z") doUndo();
+  else if (k === "y" || k === "Y") doRedo();
+  else if (k === "r" || k === "R") doReset();
+  else if (k === "s" || k === "S") { e.preventDefault(); doSave(false); }
+  else if (k === "Enter") { e.preventDefault(); doSave(true); }
+  else if (k === "f" || k === "F") doAutoFit();
+  else if (k === "a" || k === "A") { state.autoSnap = !state.autoSnap; syncControls(); }
+  else if (k === "c" || k === "C") { state.close = !state.close; syncControls(); scheduleStampMask(); }
+  else if (k === "d" || k === "D") { state.dilate = (state.dilate + 1) % 7; syncControls(); scheduleStampMask(); }
+  else if (k === "m" || k === "M") { state.queueMode = !state.queueMode; if (!state.queueMode) clearPendingMask(); syncControls(); toast(state.queueMode ? "已开启队列模式 (按 Space 执行)" : "已切换为即时修补模式"); }
+  else if (k === "q") { state.angle = Math.max(-45, state.angle - 1); syncControls(); scheduleStampMask(); }
+  else if (k === "Q") { state.angle = Math.max(-45, state.angle - 5); syncControls(); scheduleStampMask(); }
+  else if (k === "e") { state.angle = Math.min(45, state.angle + 1); syncControls(); scheduleStampMask(); }
+  else if (k === "E") { state.angle = Math.min(45, state.angle + 5); syncControls(); scheduleStampMask(); }
+  else if (k === "-" || k === "_") { state.scale = Math.max(0.15, +(state.scale * 0.95).toFixed(3)); syncControls(); scheduleStampMask(); }
+  else if (k === "=" || k === "+") { state.scale = Math.min(4.0, +(state.scale * 1.05).toFixed(3)); syncControls(); scheduleStampMask(); }
+  else if (k === "[") selectStamp(state.stampIdx - 1);
+  else if (k === "]") selectStamp(state.stampIdx + 1);
+  else if (k === "n" || k === "N") { if (state.curr && state.curr.idx + 1 < state.images.length) switchImage(state.curr.idx + 1); }
+  else if (k === "p" || k === "P") { if (state.curr && state.curr.idx - 1 >= 0) switchImage(state.curr.idx - 1); }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === " ") {
+    state.spaceHeld = false;
+    if (!state.panning) canvas.style.cursor = state.tool === "pan" ? "grab" : (state.tool === "brush" ? "none" : "crosshair");
+  }
+  if (e.key === "\\") { state.holdCompare = false; $("compareLabel").classList.remove("show"); render(); }
+});
+
+// Wire controls
+document.querySelectorAll(".btn.tool").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+$("btnUndo").onclick = doUndo;
+$("btnRedo").onclick = doRedo;
+$("btnReset").onclick = doReset;
+$("btnSave").onclick = () => doSave(false);
+$("btnSaveNext").onclick = () => doSave(true);
+$("btnAutoFit").onclick = doAutoFit;
+$("btnFlush").onclick = flushQueue;
+$("btnClearQueue").onclick = clearPendingMask;
+$("btnFit").onclick = fitView;
+$("btnZoomIn").onclick = () => setZoomCentered(state.zoom * 1.25);
+$("btnZoomOut").onclick = () => setZoomCentered(state.zoom * 0.8);
+$("btnZoom1").onclick = () => setZoomCentered(1.0);
+$("btnPrev").onclick = () => { if (state.curr && state.curr.idx > 0) switchImage(state.curr.idx - 1); };
+$("btnNext").onclick = () => { if (state.curr && state.curr.idx + 1 < state.images.length) switchImage(state.curr.idx + 1); };
+$("btnCropStamp").onclick = () => {
+  if (state.tool === "crop_stamp") {
+    $("btnCropStamp").classList.remove("active");
+    setTool("stamp");
+  } else {
+    state.tool = "crop_stamp";
+    document.querySelectorAll("[data-tool]").forEach((b) => b.classList.remove("active"));
+    $("btnCropStamp").classList.add("active");
+    canvas.style.cursor = "crosshair";
+    updateStatus("框选模式：在图上拖拉矩形框住新水印，松开即可提取并存入 stamps/");
+  }
+};
+$("btnCompare").onclick = () => {
+  state.splitCompare = !state.splitCompare;
+  $("btnCompare").classList.toggle("active", state.splitCompare);
+  render();
+};
+$("btnShutdown").onclick = async () => {
+  if (!confirm("确定停止本地工作台服务吗？（未保存的改动会丢失）")) return;
+  await apiPost("/api/shutdown").catch(() => {});
+  document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;color:#9aa3b2;font-size:15px;">服务已关闭，可以关闭本标签页。</div>`;
+};
+$("searchInput").oninput = (e) => { state.search = e.target.value; renderImageList(); };
+document.querySelectorAll("#filterTabs button").forEach((b) => {
+  b.onclick = () => {
+    state.filter = b.dataset.filter;
+    document.querySelectorAll("#filterTabs button").forEach((x) => x.classList.toggle("active", x === b));
+    renderImageList();
+  };
+});
+$("rngScale").oninput = (e) => { state.scale = parseFloat(e.target.value); syncControls(); scheduleStampMask(); };
+$("rngAngle").oninput = (e) => { state.angle = parseFloat(e.target.value); syncControls(); scheduleStampMask(); };
+$("rngDilate").oninput = (e) => { state.dilate = parseInt(e.target.value, 10); syncControls(); scheduleStampMask(); };
+$("rngBrush").oninput = (e) => { state.brushRadius = parseInt(e.target.value, 10); syncControls(); render(); };
+$("chkClose").onchange = (e) => { state.close = e.target.checked; scheduleStampMask(); };
+$("chkSnap").onchange = (e) => { state.autoSnap = e.target.checked; };
+$("chkQueue").onchange = (e) => { state.queueMode = e.target.checked; if (!state.queueMode) clearPendingMask(); syncControls(); };
+
+// Init & reload support
+async function bootInit(keepView = false) {
+  const data = await (await fetch(apiUrl("/api/init"))).json();
+  state.images = data.images;
+  state.stamps = data.stamps;
+  state.curr = data.state;
+  state.thumbRev = data.thumb_rev || 1;
+  state.stampMaskKey = "";
+  if (state.stampIdx >= state.stamps.length) state.stampIdx = 0;
+  const d = data.defaults;
+  if (!keepView) {
+    state.scale = d.scale; state.angle = d.angle; state.dilate = d.dilate;
+    state.close = d.close; state.margin = d.margin;
+    state.autoSnap = d.auto_snap; state.queueMode = d.queue_mode;
+  }
+
+  const sb = $("saveModeBadge");
+  sb.classList.remove("save-copy");
+  if (d.save_mode === "copy") { sb.textContent = "另存 *_fixed.png"; sb.classList.add("save-copy"); }
+  else if (d.save_mode === "override") { sb.textContent = "保存至 -o 目录"; sb.classList.add("save-copy"); }
+  else { sb.textContent = "原地覆盖"; }
+
+  syncControls();
+  renderStamps();
+  renderImageList();
+
+  state.maskCanvas.width = state.curr.w;
+  state.maskCanvas.height = state.curr.h;
+  state.tmpCanvas.width = state.curr.w;
+  state.tmpCanvas.height = state.curr.h;
+  clearPendingMask();
+  await Promise.all([refreshCurrImages(true), fetchStampMask()]);
+  resizeCanvas();
+  fitView();
+  updateStatus(state.images.length ? "就绪：左键盖章 · 右键刷涂 · Space 平移 · 滚轮缩放" : "目录暂无图片，请先运行批处理或点顶部刷新");
+}
+
+window.addEventListener("message", async (e) => {
+  const msg = e.data || {};
+  if (msg.type === "fix_reload") {
+    await bootInit(true);
+    if (msg.rel) {
+      const target = String(msg.rel).replace(/\\/g, "/");
+      const stem = target.replace(/^.*\//, "").replace(/\.[^.]+$/, "");
+      let found = state.images.find((it) => it.name === target);
+      if (!found) found = state.images.find((it) => it.stem === stem);
+      if (found && state.curr && found.idx !== state.curr.idx) await switchImage(found.idx);
+    }
+  } else if (msg.type === "fix_set_lang" && msg.lang) {
+    applyFixLang(msg.lang);
+  } else if (msg.type === "fix_open_rel" && msg.rel) {
+    const target = String(msg.rel).replace(/\\/g, "/");
+    const stem = target.replace(/^.*\//, "").replace(/\.[^.]+$/, "");
+    let found = state.images.find((it) => it.name === target);
+    if (!found) found = state.images.find((it) => it.stem === stem);
+    if (found) await switchImage(found.idx);
+    else toast("在补刀列表中未找到该图片，请点顶部刷新");
+  }
+});
+
+bootInit(false);
+</script>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# HTTP Server
+# ---------------------------------------------------------------------------
+
+def render_html(wb: WorkbenchState, api_base: str = "") -> str:
+    return WEB_HTML.replace("__TOKEN__", json.dumps(wb.token)).replace("__API_BASE__", json.dumps(api_base))
+
+
+def handle_fix_get(
+    wb: WorkbenchState,
+    path: str,
+    qs: Dict[str, List[str]],
+    send_bytes,
+    send_json,
+    api_base: str = "",
+) -> bool:
+    if path in ("/", "", "/index.html"):
+        html = render_html(wb, api_base=api_base)
+        send_bytes(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
+        return True
+    if path == "/api/init":
+        send_json(HTTPStatus.OK, wb.get_init_payload())
+        return True
+    if path == "/api/image/curr":
+        send_bytes(HTTPStatus.OK, wb.get_curr_png(), "image/png")
+        return True
+    if path == "/api/image/orig":
+        send_bytes(HTTPStatus.OK, wb.get_orig_png(), "image/png")
+        return True
+    if path == "/api/thumb":
+        idx = int(qs.get("idx", ["0"])[0])
+        data = wb.get_thumb_jpg(idx)
+        if not data:
+            send_bytes(HTTPStatus.NOT_FOUND, b"", "text/plain")
+            return True
+        send_bytes(HTTPStatus.OK, data, "image/jpeg", {"Cache-Control": "no-cache"})
+        return True
+    if path == "/api/stamp_mask":
+        sidx = int(qs.get("stamp", ["0"])[0])
+        sc = float(qs.get("scale", ["1.0"])[0])
+        ang = float(qs.get("angle", ["0.0"])[0])
+        dil = int(qs.get("dilate", ["3"])[0])
+        cl = qs.get("close", ["1"])[0] != "0"
+        data, mw, mh = wb.get_stamp_mask_png(sidx, sc, ang, dil, cl)
+        send_bytes(HTTPStatus.OK, data, "image/png", {"X-Mask-W": str(mw), "X-Mask-H": str(mh)})
+        return True
+    return False
+
+
+def handle_fix_post(
+    wb: WorkbenchState,
+    path: str,
+    body: Dict[str, object],
+    send_json,
+    shutdown_cb=None,
+) -> bool:
+    if path == "/api/load_image":
+        send_json(HTTPStatus.OK, wb.load_image(int(body.get("idx", 0))))
+        return True
+    if path == "/api/auto_fit":
+        send_json(HTTPStatus.OK, wb.auto_fit(int(body.get("stamp_idx", 0))))
+        return True
+    if path == "/api/stamp_action":
+        heal = bool(body.get("heal", True))
+        send_json(HTTPStatus.OK, wb.stamp_action(body, heal_now=heal))
+        return True
+    if path == "/api/apply_mask":
+        send_json(HTTPStatus.OK, wb.apply_mask_b64(str(body.get("mask_b64", ""))))
+        return True
+    if path == "/api/undo":
+        send_json(HTTPStatus.OK, wb.undo())
+        return True
+    if path == "/api/redo":
+        send_json(HTTPStatus.OK, wb.redo())
+        return True
+    if path == "/api/reset":
+        send_json(HTTPStatus.OK, wb.reset_curr())
+        return True
+    if path == "/api/save":
+        send_json(HTTPStatus.OK, wb.save_curr())
+        return True
+    if path == "/api/save_stamp":
+        send_json(HTTPStatus.OK, wb.save_stamp_from_rect(
+            str(body.get("name", "")),
+            int(body.get("x1", 0)),
+            int(body.get("y1", 0)),
+            int(body.get("x2", 0)),
+            int(body.get("y2", 0)),
+        ))
+        return True
+    if path == "/api/shutdown":
+        send_json(HTTPStatus.OK, {"ok": True})
+        if shutdown_cb is not None:
+            shutdown_cb()
+        return True
+    return False
+
+
+def make_handler(wb: WorkbenchState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:
+            return  # 静默静态请求日志，终端只显示修补/保存结果
+
+        def _send_bytes(self, code: int, data: bytes, ctype: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(self, code: int, obj: object) -> None:
+            self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _read_json(self) -> Dict[str, object]:
+            ln = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(ln) if ln > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if handle_fix_get(wb, parsed.path, qs, self._send_bytes, self._send_json, api_base=""):
+                return
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain")
+
+        def do_POST(self) -> None:
+            if self.headers.get("X-Token") != wb.token:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                return
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                body = self._read_json()
+                def _stop():
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    wb.shutdown_event.set()
+                if handle_fix_post(wb, path, body, self._send_json, shutdown_cb=_stop):
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            except Exception as e:
+                print(f"[API 错误] {path}: {e}")
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
+
+    return Handler
+
+
+# ---------------------------------------------------------------------------
+# CLI 入口
+# ---------------------------------------------------------------------------
 
 def collect_images(target: Path) -> List[Path]:
+    import re as _re
     if target.is_file():
         return [target]
     if target.is_dir():
-        return sorted(p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+        def _nat(p: Path):
+            return [int(t) if t.isdigit() else t for t in _re.split(r"(\d+)", str(p).lower())]
+        return sorted((p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS), key=_nat)
     return []
 
 
@@ -1094,7 +2466,7 @@ def collect_stamps(args: argparse.Namespace, base_dir: Path) -> List[StampTempla
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="漏检水印点选补刀工具 v1.2（外扩边距对齐 + 缩放平移 + 闭运算掩码 + 边缘 REPLICATE 修补）")
+    p = argparse.ArgumentParser(description="漏检水印浏览器补刀工作台 v2.0（HTML5 Canvas + 外扩边距 + LaMa 局部修补）")
     p.add_argument("target", nargs="?", help="要补刀的图片或文件夹（默认 ./output）")
     p.add_argument("--stamp", help="指定单个水印模板图（不填则自动加载 ./stamps）")
     p.add_argument("--stamps-dir", help="模板目录（默认 ./stamps）")
@@ -1105,12 +2477,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--angle", type=float, default=0.0, help="初始附加旋转角度（默认 0.0）")
     p.add_argument("--dilate", type=int, default=3, choices=[0, 1, 2, 3, 4, 5, 6], help="模板笔画外扩像素（默认 3）")
     p.add_argument("--no-close", action="store_true", help="禁用掩码闭运算弥合细缝")
-    p.add_argument("--margin", type=int, default=120, help="画布四周外扩边距像素，方便对齐边缘截断水印（默认 120）")
+    p.add_argument("--margin", type=int, default=120, help="画布四周外扩边距像素（默认 120）")
     p.add_argument("--snap-radius", type=int, default=12, help="点击自动吸附半径像素（默认 12）")
     p.add_argument("--no-snap", action="store_true", help="启动时默认关闭自动吸附")
     p.add_argument("--queue", action="store_true", help="启动时默认进入 QUEUE 攒点模式（按 Space 批量修补）")
-    p.add_argument("--max-win-w", type=int, default=1280, help="窗口最大宽度（默认 1280）")
-    p.add_argument("--max-win-h", type=int, default=900, help="窗口最大高度（默认 900）")
+    p.add_argument("--port", type=int, default=0, help="本地服务端口（默认 0 自动选空闲端口）")
+    p.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     return p
 
 
@@ -1140,8 +2512,28 @@ def main() -> int:
         print("[安全提示] 检测到目标在 input/ 目录，已自动开启 --save-copy（保存为 *_fixed.png）以免覆盖原图。")
         save_copy = True
 
-    app = ClickFixApp(images, stamps, args, save_copy=save_copy, out_override=out_override, base_input_dir=target if target.is_dir() else None)
-    return app.run()
+    wb = WorkbenchState(
+        images=images,
+        stamps=stamps,
+        args=args,
+        save_copy=save_copy,
+        out_override=out_override,
+        base_input_dir=target if target.is_dir() else None,
+        stamps_dir=Path(clean_path_str(args.stamps_dir)) if args.stamps_dir else (base_dir / "stamps"),
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(wb))
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/"
+    print(f"\n[工作台已启动] {url}  （按 Ctrl+C 或点网页「退出本地服务」结束）\n")
+    if not args.no_browser:
+        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[已停止] 收到 Ctrl+C，退出工作台。")
+    finally:
+        server.server_close()
+    return 0
 
 
 if __name__ == "__main__":

@@ -25,3 +25,6 @@ temp/
 *.pt
 *.pth
 *.onnx
+
+# Local web workbench saved preferences
+.workbench_config.json
