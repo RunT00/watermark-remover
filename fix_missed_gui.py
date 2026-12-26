@@ -1,38 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-漏检水印浏览器补刀工作台 (fix_missed_gui.py v2.0 - Web Workbench)
+Browser click-fix workbench for missed watermarks (fix_missed_gui.py v2.0 - Web Workbench)
 
-基于纯 Python 标准库（http.server）+ HTML5 Canvas 的零依赖本地网页操作台，
-启动后自动在默认浏览器中打开，彻底摆脱 OpenCV 原生窗口的缩放/字体/焦点痛点。
+Zero-dependency local web UI built on Python stdlib (http.server) + HTML5 Canvas.
+Opens automatically in your default browser and works standalone or mounted inside batch_web.py.
 
-核心特性：
-  1. 浏览器无损画布：支持外扩边距（默认 120px，可将模板中心拖出画幅精准对齐边缘截断水印）、
-     鼠标锚点滚轮无级缩放（0.5x~8x）、空格/中键拖拽平移、HiDPI 清晰显示；
-  2. 四大工具清晰切换：盖章（1）/ 圆笔刷（2）/ 矩形框（3）/ 抓手（4），
-     盖章模式下右键拖拽也可直接涂抹/拉框；
-  3. 队列模式（QUEUE）：可将多次盖章、笔刷、矩形框选全部攒在浏览器端绿色蒙版上，
-     按 Space 一键送入 LaMa 批量修补（仅发起一次推理）；
-  4. 稀疏模板自动核心匹配 + 平坦区域方差过滤：与 remove_watermark_batch.py v3+ 对齐，
-     「自动匹配尺寸/角度 (F)」在四周带虚线的稀疏水印上同样精准；
-  5. 原图对比：支持按住 \\ 或切换分屏滑块实时对比修改前后效果；
-  6. 1:1 局部裁剪 + 边缘 BORDER_REPLICATE 防渗色 + 多步撤销/重做（Z/Y）+ 仅修改 mask>0 像素；
-  7. 安全本地化：仅监听 127.0.0.1，内置随机 X-Token 防跨站调用，指向 input/ 时自动开启 --save-copy。
+Core features:
+  1. Lossless canvas with outer margin (default 120px so stamp centers can be dragged off-edge
+     for clipped corner watermarks), cursor-anchored zoom (0.5x-8x), Space/middle-drag pan, HiDPI.
+  2. Four tools: Stamp (1) / Brush (2) / Rect (3) / Pan (4); right-drag paints in Stamp mode.
+  3. Queue mode (QUEUE): accumulate multiple stamps, strokes, and rects on a green mask overlay,
+     then press Space to run a single batched LaMa inpaint pass.
+  4. Sparse-core auto-fit & flat-patch variance guard: matches remove_watermark_batch.py v3+.
+  5. Before/after compare: hold \\ or toggle split slider; + Crop Stamp extracts a transparent
+     RGBA PNG directly from the original image into stamps/.
+  6. 1:1 local crop with BORDER_REPLICATE padding, multi-step undo/redo (Z/Y), mask-only composite.
+  7. Local-only security: binds to 127.0.0.1 with random X-Token CSRF protection; auto-enables
+     --save-copy when targeting an input/ directory.
 
-基础依赖：pip install opencv-python numpy pillow
-可选依赖：pip install "torch<=2.15.0" simple-lama-inpainting
+Dependencies: pip install opencv-python numpy pillow
+Optional:     pip install "torch<=2.15.0" simple-lama-inpainting
 
-常用命令：
-  # 零参数运行：自动打开 ./output 并启动浏览器工作台，按 S 原地覆盖
+Examples:
+  # Open ./output and launch browser workbench (S overwrites in place)
   python fix_missed_gui.py
 
-  # 只补指定图片并锁定干净模板
+  # Fix a single image with a locked template
   python fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
 
-  # 另存为 *_fixed.png，不覆盖原文件
+  # Save as *_fixed.png without overwriting originals
   python fix_missed_gui.py ./input/photo.jpg --stamp ./stamps/example_stamp.png --save-copy
 
-  # 临时改用 OpenCV Telea（不加载 LaMa），或指定端口/不自动弹浏览器
+  # Fast OpenCV Telea mode / custom port / no auto-open
   python fix_missed_gui.py --cleanup telea --port 8765 --no-browser
 """
 
@@ -71,7 +71,7 @@ class StampTemplate:
 
 
 # ---------------------------------------------------------------------------
-# 基础 IO 与图像处理工具
+# Basic I/O and image processing helpers
 # ---------------------------------------------------------------------------
 
 def imread_unicode(path: str | Path, flags: int = cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
@@ -101,7 +101,7 @@ def imwrite_unicode(path: str | Path, img: np.ndarray) -> bool:
 def encode_png(img: np.ndarray) -> bytes:
     ok, buf = cv2.imencode(".png", img)
     if not ok:
-        raise RuntimeError("PNG 编码失败")
+        raise RuntimeError("PNG encode failed")
     return buf.tobytes()
 
 
@@ -204,7 +204,7 @@ def eval_template_safe(
 def load_stamp_template(stamp_path: Path) -> StampTemplate:
     raw = imread_unicode(stamp_path, flags=cv2.IMREAD_UNCHANGED)
     if raw is None:
-        raise FileNotFoundError(f"无法读取水印模板: {stamp_path}")
+        raise FileNotFoundError(f"Unable to read watermark template: {stamp_path}")
 
     raw_shape = f"{raw.shape[1]}x{raw.shape[0]}"
     if raw.ndim == 3 and raw.shape[2] == 4:
@@ -245,7 +245,7 @@ def load_stamp_template(stamp_path: Path) -> StampTemplate:
     m_open = norm_diff(diff_open)
     m_pct = norm_diff(diff_pct)
     if float(m_open.max()) == 0.0 and float(m_pct.max()) == 0.0:
-        raise ValueError(f"模板对比度过低: {stamp_path.name}")
+        raise ValueError(f"Template contrast is too low: {stamp_path.name}")
 
     noise_open = float(np.mean(m_open[border_mask]))
     noise_pct = float(np.mean(m_pct[border_mask]))
@@ -265,7 +265,7 @@ def load_stamp_template(stamp_path: Path) -> StampTemplate:
 
     m = trim_nonzero(m, thr=0.14, pad=2)
     if m.shape[0] < 6 or m.shape[1] < 6:
-        raise ValueError(f"提取的有效区域过小: {stamp_path.name}")
+        raise ValueError(f"Extracted template region is too small: {stamp_path.name}")
     fill_r = float((m > 0.14).mean())
     cb = find_dense_core_bbox(m) if fill_r < 0.08 else None
     cb_desc = f", core={cb[2]-cb[0]}x{cb[3]-cb[1]}" if cb else ""
@@ -382,7 +382,7 @@ def auto_fit_scale_angle(
     max_scale: float = 2.50,
     angle_search: float = 14.0,
 ) -> Tuple[bool, float, float, float]:
-    """自适应估算最佳 (scale, angle)，支持稀疏模板自动核心匹配 + 平坦区域过滤。"""
+    """Adaptively estimate best (scale, angle) using sparse-core matching and flat-patch variance filtering."""
     H, W = img_gray.shape
     if stamp_obj.core_bbox is not None:
         cx1, cy1, cx2, cy2 = stamp_obj.core_bbox
@@ -405,7 +405,7 @@ def auto_fit_scale_angle(
         sc, _ = eval_template_safe(hp_cache[key], tpl, sigma=sigma)
         return sc
 
-    # 全程跑完 28 个对数尺度避免在偏小缩放处提前停住
+    # Sweep all 28 log-spaced scales to avoid stopping at a suboptimal scale
     for s in np.geomspace(max(0.20, min_scale), max(min_scale + 0.05, max_scale), 28):
         sc = eval_one(float(s), 0.0)
         if sc > best_sc:
@@ -420,7 +420,7 @@ def auto_fit_scale_angle(
                 if sc > best_sc:
                     best_sc, best_s, best_a = sc, float(s), float(a)
 
-    # 精细锁定
+    # Fine refinement
     bs, ba = best_s, best_a
     for k in (0.94, 0.97, 1.00, 1.03, 1.06):
         s = float(np.clip(bs * k, min_scale, max_scale))
@@ -492,7 +492,7 @@ def inpaint_masked_crop(
     else:
         work_img, work_mask = crop_img, crop_mask
 
-    # 对齐到 8 的倍数防止 SimpleLama 自动补黑边
+    # Pad to a multiple of 8 to prevent SimpleLama from adding dark borders
     pad_h = (8 - (work_img.shape[0] % 8)) % 8
     pad_w = (8 - (work_img.shape[1] % 8)) % 8
     if pad_h or pad_w:
@@ -508,14 +508,14 @@ def inpaint_masked_crop(
             if lama_box[0] is None:
                 from simple_lama_inpainting import SimpleLama
                 lama_box[0] = SimpleLama()
-                print("[修复] 已加载 SimpleLama 模型（后续点击直接复用）")
+                print("[Inpaint] Loaded SimpleLama model (reused for subsequent clicks)")
             pil_i = Image.fromarray(cv2.cvtColor(work_img_8, cv2.COLOR_BGR2RGB))
             pil_m = Image.fromarray(work_mask_8).convert("L")
             out_arr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)
             repaired_crop = out_arr[pt:pt + crop_h, pl:pl + crop_w]
             used_backend = "lama"
         except Exception as e:
-            print(f"[提示] LaMa 不可用 ({e})，本次回退到 OpenCV Telea。")
+            print(f"[Info] LaMa unavailable ({e}); falling back to OpenCV Telea.")
 
     if repaired_crop is None:
         tmp_rep = cv2.inpaint(work_img, work_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
@@ -529,11 +529,11 @@ def inpaint_masked_crop(
 
 
 # ---------------------------------------------------------------------------
-# 工作台状态管理（线程安全）
+# Thread-safe workbench state manager
 # ---------------------------------------------------------------------------
 
 def _extract_stamp_rgba_from_crop(crop_bgr: np.ndarray, thr: float = 0.14) -> np.ndarray:
-    """从框选区域提取透明 RGBA 水印模板（自动适配暗底/浅底均匀背景白字）。"""
+    """Extract a transparent RGBA watermark template from a user-drawn crop rectangle."""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
     h, w = gray.shape
     bm = np.zeros((h, w), dtype=bool)
@@ -697,7 +697,7 @@ class WorkbenchState:
         p = self.images[idx]
         img = imread_unicode(p)
         if img is None:
-            raise RuntimeError(f"无法读取图片: {p}")
+            raise RuntimeError(f"Unable to read image: {p}")
         self.img_idx = idx
         self.orig_img = img
         self.curr_img = img.copy()
@@ -707,7 +707,7 @@ class WorkbenchState:
         self.version += 1
         self._curr_png_cache = (-1, b"")
         self._orig_png_cache = (-1, b"")
-        print(f"[{idx + 1}/{len(self.images)}] 打开: {p} ({img.shape[1]}x{img.shape[0]})")
+        print(f"[{idx + 1}/{len(self.images)}] Open: {p} ({img.shape[1]}x{img.shape[0]})")
 
     def _stamp_thumb_b64(self, idx: int) -> str:
         if idx not in self._stamp_thumb_cache:
@@ -739,17 +739,17 @@ class WorkbenchState:
         import re as _re
         with self.lock:
             if not self.images:
-                return {"ok": False, "error": "当前没有打开的图片"}
+                return {"ok": False, "error": "No image is currently open"}
             H, W = self.orig_img.shape[:2]
             rx1, rx2 = max(0, min(x1, x2)), min(W, max(x1, x2))
             ry1, ry2 = max(0, min(y1, y2)), min(H, max(y1, y2))
             if rx2 - rx1 < 16 or ry2 - ry1 < 12:
-                return {"ok": False, "error": "框选区域过小，请重新框选完整水印"}
+                return {"ok": False, "error": "Selection is too small; please drag a box around the full watermark"}
             crop = self.orig_img[ry1:ry2, rx1:rx2].copy()
             rgba = _extract_stamp_rgba_from_crop(crop, thr=0.14)
             fill = float((rgba[:, :, 3] > 35).mean())
             if rgba.shape[0] < 8 or rgba.shape[1] < 8 or int((rgba[:, :, 3] > 35).sum()) < 20:
-                return {"ok": False, "error": "未提取到清晰白字前景（若背景过杂，请用 3 矩形框直接擦除或用 merge_stamps.py 多图融合）"}
+                return {"ok": False, "error": "Could not extract a clear foreground (use Rect tool to erase directly or merge_stamps.py for noisy backgrounds)"}
             raw_name = _re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", (name or "").strip()).strip("_")
             if not raw_name:
                 raw_name = f"crop_{int(time.time())}"
@@ -765,7 +765,7 @@ class WorkbenchState:
             st = load_stamp_template(out_p)
             self.stamps.append(st)
             new_idx = len(self.stamps) - 1
-            print(f"[新建模板] {out_p.name} ({rgba.shape[1]}x{rgba.shape[0]}, 占比={fill:.1%})")
+            print(f"[New stamp] {out_p.name} ({rgba.shape[1]}x{rgba.shape[0]}, fill={fill:.1%})")
             return {
                 "ok": True,
                 "file": out_p.name,
@@ -825,7 +825,7 @@ class WorkbenchState:
         if not self.images:
             return {
                 "idx": -1,
-                "name": "(目录暂无图片)",
+                "name": "(No images in folder)",
                 "save_name": "",
                 "w": int(W),
                 "h": int(H),
@@ -896,7 +896,7 @@ class WorkbenchState:
                 tpl = transform_stamp(st.mask, float(np.clip(scale, 0.15, 4.0)), float(angle))
                 bmask = stamp_to_binary_mask(tpl, dilate_px=int(np.clip(dilate_px, 0, 6)), thr=0.14, morph_close=morph_close)
                 mh, mw = bmask.shape
-                # RGBA：半透明青黄填充 + 明亮黄色外轮廓
+                # RGBA preview: translucent yellow fill + crisp yellow outline
                 rgba = np.zeros((mh, mw, 4), dtype=np.uint8)
                 fill = bmask > 0
                 rgba[fill] = [0, 225, 255, 65]  # BGRA -> yellow-ish soft fill
@@ -916,7 +916,7 @@ class WorkbenchState:
             t0 = time.perf_counter()
             ok, bs, ba, bsc = auto_fit_scale_angle(self.curr_gray, st)
             dt = (time.perf_counter() - t0) * 1000.0
-            print(f"  [自动匹配] {st.name}: ok={ok}, s={bs:.3f}, a={ba:+.1f}°, NCC={bsc:.3f} ({dt:.0f}ms)")
+            print(f"  [Auto-fit] {st.name}: ok={ok}, s={bs:.3f}, a={ba:+.1f}°, NCC={bsc:.3f} ({dt:.0f}ms)")
             return {"ok": ok, "scale": round(bs, 3), "angle": round(ba, 1), "ncc": round(bsc, 3), "ms": round(dt)}
 
     def _push_undo_locked(self) -> None:
@@ -978,7 +978,7 @@ class WorkbenchState:
                 info["backend"] = used
                 info["ms"] = round(dt)
                 print(
-                    f"  [盖章修补] {st.name} center=({tx},{ty}) snap=({tx-ix:+d},{ty-iy:+d}) "
+                    f"  [Stamp] {st.name} center=({tx},{ty}) snap=({tx-ix:+d},{ty-iy:+d}) "
                     f"s={scale:.2f} a={angle:+.1f} d={dilate_px} px={px} {used} {dt:.0f}ms"
                 )
             info["state"] = self._current_state_dict_locked()
@@ -992,7 +992,7 @@ class WorkbenchState:
             mask = decode_mask_png(data, self.curr_img.shape[:2])
             px, used, dt = self._apply_repair_locked(mask)
             if px > 0:
-                print(f"  [蒙版修补] px={px} {used} {dt:.0f}ms")
+                print(f"  [Mask] px={px} {used} {dt:.0f}ms")
             return {"pixels": px, "backend": used, "ms": round(dt), "state": self._current_state_dict_locked()}
 
     def undo(self) -> Dict[str, object]:
@@ -1038,14 +1038,14 @@ class WorkbenchState:
                 self.dirty_set.discard(self.img_idx)
                 self.saved_set.add(self.img_idx)
                 self._thumb_cache.pop(self.img_idx, None)
-                print(f"  [已保存] {out_p}")
+                print(f"  [Saved] {out_p}")
             else:
-                print(f"  [错误] 保存失败: {out_p}")
+                print(f"  [Error] Failed to save: {out_p}")
             return {"ok": ok, "path": str(out_p), "state": self._current_state_dict_locked()}
 
 
 # ---------------------------------------------------------------------------
-# 单文件 HTML/CSS/JS 前端操作台
+# Single-file HTML/CSS/JS frontend workbench
 # ---------------------------------------------------------------------------
 
 WEB_HTML = r"""<!DOCTYPE html>
@@ -2378,7 +2378,7 @@ def handle_fix_post(
 def make_handler(wb: WorkbenchState):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:
-            return  # 静默静态请求日志，终端只显示修补/保存结果
+            return  # Silence static request logs; print only repair/save events
 
         def _send_bytes(self, code: int, data: bytes, ctype: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
             self.send_response(code)
@@ -2420,14 +2420,14 @@ def make_handler(wb: WorkbenchState):
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             except Exception as e:
-                print(f"[API 错误] {path}: {e}")
+                print(f"[API Error] {path}: {e}")
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
 
     return Handler
 
 
 # ---------------------------------------------------------------------------
-# CLI 入口
+# CLI entry point
 # ---------------------------------------------------------------------------
 
 def collect_images(target: Path) -> List[Path]:
@@ -2446,7 +2446,7 @@ def collect_stamps(args: argparse.Namespace, base_dir: Path) -> List[StampTempla
     if args.stamp:
         sp = Path(clean_path_str(args.stamp))
         if not sp.exists():
-            raise FileNotFoundError(f"找不到模板文件: {sp}")
+            raise FileNotFoundError(f"Template not found: {sp}")
         paths = [sp]
     else:
         sdir = Path(clean_path_str(args.stamps_dir)) if args.stamps_dir else (base_dir / "stamps")
@@ -2458,31 +2458,31 @@ def collect_stamps(args: argparse.Namespace, base_dir: Path) -> List[StampTempla
         try:
             st = load_stamp_template(p)
             stamps.append(st)
-            warn = "  [注意] 占比偏高，可能混入亮条/背景，建议仅留干净模板" if st.fill_ratio > 0.30 else ""
-            print(f"[模板] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (占比={st.fill_ratio:.1%}){warn}")
+            warn = "  [Note] High fill ratio; possible background bleed" if st.fill_ratio > 0.30 else ""
+            print(f"[Stamp] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (fill={st.fill_ratio:.1%}){warn}")
         except Exception as e:
-            print(f"[跳过模板] {p.name}: {e}")
+            print(f"[Skip stamp] {p.name}: {e}")
     return stamps
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="漏检水印浏览器补刀工作台 v2.0（HTML5 Canvas + 外扩边距 + LaMa 局部修补）")
-    p.add_argument("target", nargs="?", help="要补刀的图片或文件夹（默认 ./output）")
-    p.add_argument("--stamp", help="指定单个水印模板图（不填则自动加载 ./stamps）")
-    p.add_argument("--stamps-dir", help="模板目录（默认 ./stamps）")
-    p.add_argument("-o", "--output", help="指定保存路径（不填则默认原地覆盖 ./output；用 --save-copy 可另存）")
-    p.add_argument("--save-copy", action="store_true", help="按 S 保存时另存为 *_fixed.png，不覆盖原文件")
-    p.add_argument("--cleanup", choices=["lama", "telea"], default="lama", help="修补后端（默认 lama）")
-    p.add_argument("--scale", type=float, default=1.0, help="初始模板缩放倍率（默认 1.0）")
-    p.add_argument("--angle", type=float, default=0.0, help="初始附加旋转角度（默认 0.0）")
-    p.add_argument("--dilate", type=int, default=3, choices=[0, 1, 2, 3, 4, 5, 6], help="模板笔画外扩像素（默认 3）")
-    p.add_argument("--no-close", action="store_true", help="禁用掩码闭运算弥合细缝")
-    p.add_argument("--margin", type=int, default=120, help="画布四周外扩边距像素（默认 120）")
-    p.add_argument("--snap-radius", type=int, default=12, help="点击自动吸附半径像素（默认 12）")
-    p.add_argument("--no-snap", action="store_true", help="启动时默认关闭自动吸附")
-    p.add_argument("--queue", action="store_true", help="启动时默认进入 QUEUE 攒点模式（按 Space 批量修补）")
-    p.add_argument("--port", type=int, default=0, help="本地服务端口（默认 0 自动选空闲端口）")
-    p.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    p = argparse.ArgumentParser(description="Browser click-fix workbench v2.0 (HTML5 Canvas + outer margin + local LaMa)")
+    p.add_argument("target", nargs="?", help="Image or directory to fix (default: ./output)")
+    p.add_argument("--stamp", help="Lock a single watermark template (default: load all from ./stamps)")
+    p.add_argument("--stamps-dir", help="Templates directory (default: ./stamps)")
+    p.add_argument("-o", "--output", help="Custom output path (default: overwrite ./output in place; use --save-copy to keep originals)")
+    p.add_argument("--save-copy", action="store_true", help="Save as *_fixed.png instead of overwriting")
+    p.add_argument("--cleanup", choices=["lama", "telea"], default="lama", help="Inpainting backend (default: lama)")
+    p.add_argument("--scale", type=float, default=1.0, help="Initial template scale (default: 1.0)")
+    p.add_argument("--angle", type=float, default=0.0, help="Initial extra rotation angle (default: 0.0)")
+    p.add_argument("--dilate", type=int, default=3, choices=[0, 1, 2, 3, 4, 5, 6], help="Mask dilation pixels (default: 3)")
+    p.add_argument("--no-close", action="store_true", help="Disable morphological closing on stamp masks")
+    p.add_argument("--margin", type=int, default=120, help="Outer canvas margin in pixels (default: 120)")
+    p.add_argument("--snap-radius", type=int, default=12, help="Auto-snap search radius on click (default: 12)")
+    p.add_argument("--no-snap", action="store_true", help="Disable auto-snap on startup")
+    p.add_argument("--queue", action="store_true", help="Start in QUEUE mode (batch mask applied with Space)")
+    p.add_argument("--port", type=int, default=0, help="Local server port (default: 0 auto-select free port)")
+    p.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
     return p
 
 
@@ -2493,23 +2493,23 @@ def main() -> int:
 
     target = Path(clean_path_str(args.target)) if args.target else (base_dir / "output")
     if not target.exists():
-        print(f"[错误] 路径不存在: {target}")
+        print(f"[Error] Path not found: {target}")
         return 1
 
     images = collect_images(target)
     if not images:
-        print(f"[错误] 未找到支持的图像文件: {target}")
+        print(f"[Error] No supported image files found in: {target}")
         return 1
 
     stamps = collect_stamps(args, base_dir)
     if not stamps:
-        print("[错误] 未找到可用水印模板，请将干净模板（如 example_stamp.png）放入 stamps/ 或使用 --stamp 指定。")
+        print("[Error] No watermark templates found; add a clean template to stamps/ or pass --stamp.")
         return 1
 
     out_override = Path(clean_path_str(args.output)) if args.output else None
     save_copy = bool(args.save_copy)
     if not save_copy and out_override is None and any(p.name.lower() == "input" for p in (target.resolve(), *target.resolve().parents[:2])):
-        print("[安全提示] 检测到目标在 input/ 目录，已自动开启 --save-copy（保存为 *_fixed.png）以免覆盖原图。")
+        print("[Safety] Target is inside input/; auto-enabling --save-copy (*_fixed.png) to protect originals.")
         save_copy = True
 
     wb = WorkbenchState(
@@ -2524,13 +2524,13 @@ def main() -> int:
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(wb))
     port = server.server_address[1]
     url = f"http://127.0.0.1:{port}/"
-    print(f"\n[工作台已启动] {url}  （按 Ctrl+C 或点网页「退出本地服务」结束）\n")
+    print(f"\n[Workbench started] {url}  (Ctrl+C or click Stop Server to exit)\n")
     if not args.no_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[已停止] 收到 Ctrl+C，退出工作台。")
+        print("\n[Stopped] Exiting workbench.")
     finally:
         server.server_close()
     return 0

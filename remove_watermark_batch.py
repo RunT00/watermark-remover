@@ -1,44 +1,44 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-多文案半透明白字水印批量去除工具 (remove_watermark_batch.py v3.0)
+Multi-template semi-transparent watermark batch remover (remove_watermark_batch.py v3.0)
 
-核心特性：
-  1. 目录自动隔离（零配置即可直接跑）：
+Core features:
+  1. Automatic directory isolation (zero-config):
        watermark_remover/
        ├── remove_watermark_batch.py
-       ├── stamps/    # 放各种不同水印文案的截图模板（每种文案截 1 张暗背景清晰样本即可）
-       ├── input/     # 只放待处理的原始带水印图片（支持子目录）
-       ├── output/    # 成品输出目录（自动记录未匹配清单 _unmatched.txt）
-       └── debug/     # 仅开启 --debug 时输出调试框图与模板提取图，绝不污染 output/
-  2. 多文案自动识别与择优：
-       自动遍历 stamps/ 中所有模板，共享高通缓存并记住各模板最近命中的缩放/角度做快速预检，
-       为每张图选出综合得分最高的模板；若单张图内同时叠了多种文案，可加 --multi-stamp。
-  3. 未匹配保护与清单：
-       找不到匹配模板的图片不会盲目输出假成品，而是写入 output/_unmatched.txt，方便补截新模板后重跑；
-       也支持通过 -t / --texts "文案A,文案B" 在没有对应截图模板时用系统字体兜底扫描。
-  4. 自动跳过已处理图片：
-       output/ 里已存在同名成品时默认直接跳过（加 --overwrite 可强制重跑）。
-  5. 边缘截断补全 + LaMa 窄笔画修补：
-       保留规则晶格外推与 Masked NCC 边缘扫描，默认走 --mode inpaint --cleanup lama（避免逆混合错位黑洞）。
+       ├── stamps/    # One clean dark-background screenshot or transparent RGBA PNG per watermark
+       ├── input/     # Source watermarked images (subdirectories supported)
+       ├── output/    # Cleaned outputs (plus _unmatched.txt and _review.txt)
+       └── debug/     # Debug bounding boxes and extracted stamp previews (--debug)
+  2. Multi-template auto-selection:
+       Sweeps all templates in stamps/, shares a high-pass cache, caches recent scale/angle hints,
+       and selects the best template per image; pass --multi-stamp when multiple watermarks overlap.
+  3. Unmatched safety & logs:
+       Images with no reliable template match are logged to output/_unmatched.txt; optional
+       -t / --texts "TextA,TextB" provides system-font fallback matching.
+  4. Automatic resume:
+       Existing finished files in output/ are skipped by default (use --overwrite to reprocess).
+  5. Edge completion & LaMa stroke-level inpainting:
+       Rigid lattice extrapolation and masked NCC edge scans; defaults to --mode inpaint --cleanup lama.
 
-基础依赖：pip install opencv-python numpy pillow
-可选依赖：pip install simple-lama-inpainting（推荐，PyTorch <= 2.15）
+Dependencies: pip install opencv-python numpy pillow
+Optional:     pip install "torch<=2.15.0" simple-lama-inpainting
 
-使用示例：
-  # 零参数运行（自动读取 ./input 与 ./stamps，输出到 ./output，自动跳过已完成图片）
+Examples:
+  # Zero-arg batch run (reads ./input and ./stamps, writes ./output, resumes automatically)
   python remove_watermark_batch.py
 
-  # 先拿少量图开调试确认各模板提取与匹配效果（调试图全部放进 ./debug）
+  # Output debug bounding boxes and extracted template previews to ./debug
   python remove_watermark_batch.py --debug
 
-  # 单张图内同时包含两种以上不同水印文案
+  # Remove multiple different templates from the same image
   python remove_watermark_batch.py --multi-stamp
 
-  # 强制指定单张模板或自定义目录，或追加文字兜底
-  python remove_watermark_batch.py ./input --stamps-dir ./stamps -o ./output -t "新文案A,新文案B"
+  # Explicit paths and optional font-rendered text fallback
+  python remove_watermark_batch.py ./input --stamps-dir ./stamps -o ./output -t "SampleA,SampleB"
 
-  # 临时不走 LaMa，改用 OpenCV Telea 快速预览定位
+  # Fast OpenCV Telea preview without loading LaMa
   python remove_watermark_batch.py --cleanup telea --debug
 """
 
@@ -92,7 +92,7 @@ class MatchCandidate:
 
 
 # ---------------------------------------------------------------------------
-# 通用工具：Unicode 路径读写、几何旋转、高通滤波
+# Common helpers: Unicode image I/O, rotation, high-pass filtering
 # ---------------------------------------------------------------------------
 
 def imread_unicode(path: str | Path, flags: int = cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
@@ -147,7 +147,7 @@ def find_default_font() -> Optional[Tuple[str, int]]:
 
 
 def rotate_expand(arr: np.ndarray, angle_deg: float) -> np.ndarray:
-    """顺时针旋转（angle_deg > 0），自动扩大画布避免裁掉文字四角。"""
+    """Rotate clockwise (angle_deg > 0), expanding the canvas so corners are never clipped."""
     if abs(angle_deg) < 1e-3:
         return arr
     h, w = arr.shape[:2]
@@ -171,7 +171,7 @@ def trim_nonzero(m: np.ndarray, thr: float = 0.14, pad: int = 2) -> np.ndarray:
 
 
 def find_dense_core_bbox(m: np.ndarray, thr: float = 0.14, pad: int = 4) -> Optional[Tuple[int, int, int, int]]:
-    """对稀疏模板（如四周带长虚线、有效占比 < 8%）自动提取高密度主体框，避免大量空白像素拉低 NCC。"""
+    """Extract the dense core bbox of sparse templates (e.g. outer dashed lines, fill < 8%) to keep NCC high."""
     b = (m > thr).astype(np.uint8)
     row_e = b.sum(axis=1)
     col_e = b.sum(axis=0)
@@ -186,14 +186,14 @@ def find_dense_core_bbox(m: np.ndarray, thr: float = 0.14, pad: int = 4) -> Opti
     h, w = m.shape
     x1, y1 = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
     x2, y2 = min(w, int(xs.max()) + pad + 1), min(h, int(ys.max()) + pad + 1)
-    # 仅在核心框面积显著小于整图时启用（< 45%）
+    # Enable only when the core box is significantly smaller than the full template (< 45%)
     if (x2 - x1) * (y2 - y1) >= 0.45 * h * w:
         return None
     return (x1, y1, x2, y2)
 
 
 def core_offset_in_full(stamp_obj: StampTemplate, scale: float, da: float) -> Tuple[float, float]:
-    """返回缩放+顺时针旋转 da 度后，core 中心相对于 full 中心的偏移 (rox, roy)。"""
+    """Return center offset (rox, roy) of core relative to full template after scale + clockwise rotation da."""
     if stamp_obj.core_bbox is None:
         return 0.0, 0.0
     sh, sw = stamp_obj.mask.shape
@@ -209,13 +209,13 @@ def core_offset_in_full(stamp_obj: StampTemplate, scale: float, da: float) -> Tu
 
 
 def signed_highpass(gray: np.ndarray, sigma: float = 5.0) -> np.ndarray:
-    """提取白字正峰值，滤除缓慢变化背景。"""
+    """Extract positive bright-text peaks while suppressing slowly varying background."""
     g = gray.astype(np.float32)
     return g - cv2.GaussianBlur(g, (0, 0), sigma)
 
 
 def build_padded_hp(m: np.ndarray, sigma: float) -> np.ndarray:
-    """零填充后再做高通，避免边缘像素因反射填充产生相关性衰减。"""
+    """Zero-pad before high-pass filtering so edge pixels do not lose correlation from reflection padding."""
     p = max(8, int(round(sigma * 3.0)))
     mp = cv2.copyMakeBorder(m.astype(np.float32), p, p, p, p, cv2.BORDER_CONSTANT, value=0.0)
     hp = mp - cv2.GaussianBlur(mp, (0, 0), sigma)
@@ -223,13 +223,13 @@ def build_padded_hp(m: np.ndarray, sigma: float) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# 模板加载与文字渲染
+# Template loading and font-rendered text fallback
 # ---------------------------------------------------------------------------
 
 def load_stamp_template(stamp_path: Path) -> StampTemplate:
     raw = imread_unicode(stamp_path, flags=cv2.IMREAD_UNCHANGED)
     if raw is None:
-        raise FileNotFoundError(f"无法读取水印模板: {stamp_path}")
+        raise FileNotFoundError(f"Unable to read watermark template: {stamp_path}")
 
     raw_shape = f"{raw.shape[1]}x{raw.shape[0]}"
     if raw.ndim == 3 and raw.shape[2] == 4:
@@ -278,7 +278,7 @@ def load_stamp_template(stamp_path: Path) -> StampTemplate:
     m_open = norm_diff(diff_open)
     m_pct = norm_diff(diff_pct)
     if float(m_open.max()) == 0.0 and float(m_pct.max()) == 0.0:
-        raise ValueError(f"模板对比度过低 ({stamp_path.name})，请挑选深色背景、文字清晰处重新截取。")
+        raise ValueError(f"Template contrast is too low ({stamp_path.name}); crop a clearer sample on a dark background.")
 
     noise_open = float(np.mean(m_open[border_mask]))
     noise_pct = float(np.mean(m_pct[border_mask]))
@@ -298,7 +298,7 @@ def load_stamp_template(stamp_path: Path) -> StampTemplate:
 
     m = trim_nonzero(m, thr=0.14, pad=2)
     if m.shape[0] < 6 or m.shape[1] < 6:
-        raise ValueError(f"提取到的有效文字区域过小: {stamp_path.name}")
+        raise ValueError(f"Extracted template foreground is too small: {stamp_path.name}")
     fill_r = float((m > 0.14).mean())
     cb = find_dense_core_bbox(m) if fill_r < 0.08 else None
     cb_desc = f", core={cb[2]-cb[0]}x{cb[3]-cb[1]}" if cb else ""
@@ -326,7 +326,7 @@ def render_rotated_template(text: str, font_path: str, font_idx: int, font_size:
 
 
 # ---------------------------------------------------------------------------
-# 匹配与打分
+# Template matching and scoring
 # ---------------------------------------------------------------------------
 
 def nms_hits(hits: List[Hit], min_dist_ratio: float = 0.58) -> List[Hit]:
@@ -344,7 +344,7 @@ def nms_hits(hits: List[Hit], min_dist_ratio: float = 0.58) -> List[Hit]:
 
 
 def compute_rank_score(hits: List[Hit], best_ncc: float) -> float:
-    """综合考虑最高 NCC、前 3 处平均 NCC 与命中数量，避免错模板靠 1 处噪点胜出。"""
+    """Combine max NCC, top-3 mean NCC, and hit count so noise spikes cannot beat a real template."""
     if not hits:
         return best_ncc * 0.5
     top = sorted((h[0] for h in hits), reverse=True)
@@ -359,7 +359,7 @@ def _eval_template(hp_img: np.ndarray, tpl: np.ndarray, sigma: float, min_patch_
     if th >= hp_img.shape[0] or tw >= hp_img.shape[1] or float(np.std(tpl_hp)) < 1e-5:
         return np.zeros((1, 1), dtype=np.float32), -1.0, (0, 0)
     res = cv2.matchTemplate(hp_img, tpl_hp, cv2.TM_CCOEFF_NORMED)
-    # 屏蔽纯色/过曝平坦区域：避免 float32 浮点误差在 std≈0 时让 TM_CCOEFF_NORMED 爆出假 1.000
+    # Guard flat/overexposed patches where float32 std ~ 0 causes TM_CCOEFF_NORMED to return fake 1.000
     k = (tw, th)
     mu = cv2.boxFilter(hp_img, cv2.CV_32F, k, anchor=(0, 0), normalize=True, borderType=cv2.BORDER_CONSTANT)
     mu2 = cv2.boxFilter(hp_img * hp_img, cv2.CV_32F, k, anchor=(0, 0), normalize=True, borderType=cv2.BORDER_CONSTANT)
@@ -438,7 +438,7 @@ def compute_masked_ncc_map(
 
     min_n = float(tw * th) * min_overlap_frac
     min_e = float(np.sum(t_energy)) * min_energy_frac
-    # 屏蔽低方差平坦边缘区域（std < 2.0）并对 float32 误差导致的越界值做 [-1, 1] 截断
+    # Mask low-variance flat borders (std < 2.0) and clip float32 drift to [-1, 1]
     ok = (n >= min_n) & (sum_e >= min_e) & (var_i >= n_safe * 4.0) & (denom > 1e-4)
 
     ncc = np.full(n.shape, -1.0, dtype=np.float32)
@@ -472,7 +472,7 @@ def find_watermarks_stamp(
     else:
         core_src = stamp
 
-    # 稀疏模板保留按图宽的比例下限以防缩小后误中锁屏 UI；密集实心角标在大图（4K/5K）里占比可低至 2%，放宽到绝对像素下限
+    # Keep relative size floor for sparse stamps to avoid lockscreen UI false hits; relax for dense block logos on 4K/5K photos
     if use_core:
         min_tpl_w = max(32, int(round(W * 0.045)))
         min_tpl_h = max(16, int(round(H * 0.015)))
@@ -517,7 +517,7 @@ def find_watermarks_stamp(
     best_info: BestInfo = (-1.0, 1.0, 0.0, (0, 0), (sw, sh))
     early_stop = max(0.85, thresh)
 
-    # 1) 快速缓存提示预检（仅在极高置信度时跳过全局多尺度搜索）
+    # 1) Fast cached hint check (skip global sweep only at very high confidence)
     if stamp_obj.hint_scale is not None:
         tpl_h = make_match_tpl(stamp_obj.hint_scale, stamp_obj.hint_angle)
         if tpl_h is not None:
@@ -526,7 +526,7 @@ def find_watermarks_stamp(
             if sc > best_info[0]:
                 best_info = (sc, stamp_obj.hint_scale, stamp_obj.hint_angle, loc, (tpl_h.shape[1], tpl_h.shape[0]))
 
-    # 2) 原尺寸试探
+    # 2) Probe native 1.0x scale
     if best_info[0] < early_stop:
         for s in (0.95, 1.00, 1.05):
             tpl = make_match_tpl(s, 0.0)
@@ -537,7 +537,7 @@ def find_watermarks_stamp(
             if sc > best_info[0]:
                 best_info = (sc, s, 0.0, loc, (tpl.shape[1], tpl.shape[0]))
 
-    # 3) 对数多尺度粗扫（完整跑完所有尺度取全局最优，避免在偏小缩放处提前停住）
+    # 3) Log-spaced multi-scale coarse sweep (finish all scales to avoid stopping at a suboptimal scale)
     if best_info[0] < early_stop:
         scales = np.geomspace(max(0.15, min_scale), max(min_scale + 0.05, max_scale), 32)
         for s in scales:
@@ -549,7 +549,7 @@ def find_watermarks_stamp(
             if sc > best_info[0]:
                 best_info = (sc, float(s), 0.0, loc, (tpl.shape[1], tpl.shape[0]))
 
-    # 4) 粗角度扫描
+    # 4) Coarse rotation sweep
     if angle_search > 0 and best_info[0] < max(0.78, thresh):
         ang_scales = sorted({float(np.clip(best_info[1] * k, min_scale, max_scale)) for k in (0.85, 1.0, 1.15)})
         angles = [float(a) for a in np.arange(-angle_search, angle_search + 0.1, 4.0) if abs(a) >= 1.0]
@@ -614,7 +614,7 @@ def find_watermarks_stamp(
                         best_edge = (float(mx), fx, fy, ftpl, ps, 0.0, "edge")
         return best_edge
 
-    # 粗扫得分太低时，先试一次四边窄带贴边角标扫描（捕获如底部露出画幅外 7px 的单个角标）
+    # If coarse score is low, try a 4-edge narrow strip scan to catch a single clipped corner logo
     if best_info[0] < thresh - 0.08:
         be = scan_single_edge_hit()
         if be is not None:
@@ -623,7 +623,7 @@ def find_watermarks_stamp(
             return [be], best_info
         return [], best_info
 
-    # 5) 先在最优 (scale, angle) 附近锁定全局最佳缩放/角度，再收集全部命中
+    # 5) Refine global best (scale, angle) before collecting all hits
     _, bs, ba, _, _ = best_info
     refine_scales = sorted({float(np.clip(bs * k, min_scale, max_scale)) for k in (0.91, 0.94, 0.97, 1.00, 1.03, 1.06, 1.09)})
     refine_angles = [ba + d for d in (-3.0, -1.5, 0.0, 1.5, 3.0)]
@@ -654,7 +654,7 @@ def find_watermarks_stamp(
                 raw_hits.append((float(res[y, x]), fx, fy, ftpl, float(s), float(da), "scan"))
 
     hits = nms_hits(raw_hits)
-    # 稀疏模板（如四周带长虚线的图标水印）防误检：取前 3 个核心命中，用完整模板（含虚线）复核，防止缩小后的核心误中 UI 文字
+    # Verify top 3 core hits against the full sparse template to eliminate UI false positives
     if use_core and hits:
         top3 = hits[: min(3, len(hits))]
         verified_full = False
@@ -669,7 +669,7 @@ def find_watermarks_stamp(
         if not verified_full:
             return [], best_info
 
-    # 若画面内 0 命中且模板非稀疏，快速扫描四条边缘窄带以捕获贴边/轻微截断的单个角标
+    # With 0 interior hits on a dense stamp, scan 4 edge strips for a clipped corner logo
     if not hits and not use_core:
         be = scan_single_edge_hit()
         if be is not None:
@@ -714,7 +714,7 @@ def find_watermarks_font(
 
 
 # ---------------------------------------------------------------------------
-# 边缘截断水印补全：晶格外推 + Masked NCC 扩边扫描
+# Edge-clipped completion: lattice extrapolation + masked NCC edge scan
 # ---------------------------------------------------------------------------
 
 def infer_lattice_centers(
@@ -839,7 +839,7 @@ def complete_grid_and_edge_hits(
     th, tw = tpl.shape
     c_scale, c_ang = float(canon[4]), float(canon[5])
 
-    # 对稀疏模板：用 core 验证在画面内的格点（信噪比更高），用 full 验证画面外仅虚线露出的格点
+    # Sparse stamps: verify in-frame lattice sites with core (higher SNR) and edge-only sites with full template
     use_core = stamp_obj is not None and stamp_obj.core_bbox is not None
     if use_core:
         cx1, cy1, cx2, cy2 = stamp_obj.core_bbox  # type: ignore[misc]
@@ -889,7 +889,7 @@ def complete_grid_and_edge_hits(
                 cx0 = int(round(cx + rox - ctw / 2.0))
                 cy0 = int(round(cy + roy - cth / 2.0))
 
-                # 先检查是否有有效模板像素落在画面内
+                # Check that at least a few active template pixels lie inside the frame
                 dx1, dy1 = max(0, x0), max(0, y0)
                 dx2, dy2 = min(W, x0 + tw), min(H, y0 + th)
                 if dx2 <= dx1 or dy2 <= dy1:
@@ -898,7 +898,7 @@ def complete_grid_and_edge_hits(
                 if int((sub_m > 0.14).sum()) < 3:
                     continue
 
-                # 若已锁定高精度刚性晶格（>=6 个内点且平均误差 <=2.5px），允许直接补全边缘/反光处被截断的格点
+                # When a rigid high-precision lattice is locked (>= 6 inliers, mean err <= 2.5px), fill clipped/glare sites unconditionally
                 if rigid_lattice:
                     best_sc, best_x, best_y = -1.0, x0, y0
                     c_sc, c_ov, _ = masked_ncc_single(hp_core, core_tpl, core_hp, cx0, cy0, min_energy_frac=0.18, min_overlap_frac=0.22)
@@ -917,7 +917,7 @@ def complete_grid_and_edge_hits(
                     grid_cnt += 1
                     continue
 
-                # 非刚性/低内点数晶格：仍做相关性校验
+                # Non-rigid / low-inlier lattice: verify correlation before accepting
                 best_sc, best_x, best_y = -1.0, x0, y0
                 c_sc, c_ov, _ = masked_ncc_single(hp_core, core_tpl, core_hp, cx0, cy0, min_energy_frac=0.18, min_overlap_frac=0.22)
                 if use_core and c_ov >= 0.22:
@@ -963,7 +963,7 @@ def complete_grid_and_edge_hits(
                     grid_cnt += 1
 
     if use_edge_scan:
-        # 稀疏模板优先用 core 扫边缘截断的主体
+        # Use the core template when scanning edge-clipped sparse stamps
         etpl = core_tpl if use_core else tpl
         etpl_hp = core_hp if use_core else tpl_hp
         ehp = hp_core if use_core else hp_img
@@ -1002,7 +1002,7 @@ def complete_grid_and_edge_hits(
 
 
 # ---------------------------------------------------------------------------
-# 局部亚像素对齐、逆混合自检与修补
+# Sub-pixel alignment, alpha unblending self-check, and inpainting
 # ---------------------------------------------------------------------------
 
 def place_template_in_roi(tpl: np.ndarray, ox: float, oy: float, roi_h: int, roi_w: int) -> np.ndarray:
@@ -1068,7 +1068,7 @@ def refine_and_unblend_patch(
     if close_k > 1:
         ck = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k))
         raw_m = cv2.morphologyEx(raw_m, cv2.MORPH_CLOSE, ck)
-        # 高密度实心块角标：使用凸包填平字缝与锯齿边缘，避免 LaMa 在字轮廓的明暗边上残留杂色斑点
+        # Dense block logos: fill letter gaps with convex hull to prevent LaMa speckle artifacts
         if close_k >= 9:
             pts = cv2.findNonZero(raw_m)
             if pts is not None and len(pts) >= 3:
@@ -1120,7 +1120,7 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
         return img_bgr
     H, W = img_bgr.shape[:2]
 
-    # 对大图上的局部水印（如 12MP 图里的单个角标），裁出 1:1 局部块送入 LaMa，速度快 50 倍且画质远好于整图推理
+    # For localized marks on huge photos, run LaMa on a 1:1 local crop (much faster and sharper)
     ys, xs = np.where(mask_u8 > 0)
     x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
     context_pad, min_crop, edge_pad = 192, 512, 32
@@ -1138,7 +1138,7 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
         cy1 = max(0, min(H - th, cy1 - (th - ch) // 2))
         cy2 = cy1 + th
 
-    # 若裁剪面积接近整图，直接使用整图坐标
+    # Use full-image coordinates when the crop covers nearly the entire image
     crop_img = img_bgr[cy1:cy2, cx1:cx2]
     crop_mask = mask_u8[cy1:cy2, cx1:cx2]
     crop_h, crop_w = crop_img.shape[:2]
@@ -1159,8 +1159,8 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
             if lama_box[0] is None:
                 from simple_lama_inpainting import SimpleLama
                 lama_box[0] = SimpleLama()
-                print("[修复] 已加载 SimpleLama 模型（整批复用）")
-            # 使用 BORDER_REPLICATE 对齐到 8 的倍数，防止 SimpleLama 补黑边以及输出尺寸变化
+                print("[Inpaint] Loaded SimpleLama model (reused for entire batch)")
+            # Pad with BORDER_REPLICATE to a multiple of 8 to prevent dark borders and size drift
             pad_h = (8 - (work_img.shape[0] % 8)) % 8
             pad_w = (8 - (work_img.shape[1] % 8)) % 8
             if pad_h or pad_w:
@@ -1173,7 +1173,7 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
             res_bgr = cv2.cvtColor(np.array(lama_box[0](pil_i, pil_m)), cv2.COLOR_RGB2BGR)
             repaired_crop = res_bgr[pt:pt + crop_h, pl:pl + crop_w]
         except Exception as e:
-            print(f"[提示] LaMa 不可用 ({e})，自动改用 Telea。")
+            print(f"[Info] LaMa unavailable ({e}); falling back to Telea.")
 
     if repaired_crop is None:
         tmp_rep = cv2.inpaint(work_img, work_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
@@ -1187,7 +1187,7 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
 
 
 # ---------------------------------------------------------------------------
-# 多模板收集、图片收集与主流程
+# Template/image collection and main batch pipeline
 # ---------------------------------------------------------------------------
 
 def collect_stamps(args: argparse.Namespace, base_dir: Path) -> List[StampTemplate]:
@@ -1195,7 +1195,7 @@ def collect_stamps(args: argparse.Namespace, base_dir: Path) -> List[StampTempla
     if args.stamp:
         sp = Path(clean_path_str(args.stamp))
         if not sp.exists():
-            raise FileNotFoundError(f"找不到指定模板: {sp}")
+            raise FileNotFoundError(f"Template not found: {sp}")
         paths = [sp]
     else:
         sdir = Path(clean_path_str(args.stamps_dir)) if args.stamps_dir else (base_dir / "stamps")
@@ -1207,10 +1207,10 @@ def collect_stamps(args: argparse.Namespace, base_dir: Path) -> List[StampTempla
         try:
             st = load_stamp_template(p)
             loaded.append(st)
-            warn = "  [注意] 有效像素占比偏高，可能混入了背景亮边，建议用 --debug 检查提取图" if st.fill_ratio > 0.30 else ""
-            print(f"[模板] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (占比={st.fill_ratio:.1%}){warn}")
+            warn = "  [Note] High fill ratio; check extraction with --debug" if st.fill_ratio > 0.30 else ""
+            print(f"[Stamp] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (fill={st.fill_ratio:.1%}){warn}")
         except Exception as e:
-            print(f"[跳过模板] {p.name}: {e}")
+            print(f"[Skip stamp] {p.name}: {e}")
     return loaded
 
 
@@ -1222,7 +1222,7 @@ def parse_texts_arg(raw_texts: Optional[str]) -> List[str]:
 
 
 def _natural_sort_key(p: Path) -> List[object]:
-    """自然数字排序：(1) < (2) < ... < (9) < (10) < (11) < ... < (100)，与 Windows 资源管理器一致。"""
+    """Natural numeric sort: (1) < (2) < ... < (9) < (10) < (11) < ... < (100)."""
     s = str(p).lower()
     return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", s)]
 
@@ -1251,8 +1251,8 @@ def select_candidates_for_image(
     hp_cache: Dict[float, np.ndarray],
 ) -> Tuple[List[MatchCandidate], Optional[MatchCandidate]]:
     """
-    在所有 stamp 模板（以及可选文字兜底）中挑选命中者。
-    返回: (selected_candidates, overall_best_candidate_for_diagnostics)
+    Select matching candidates across all stamp templates (and optional text fallback).
+    Returns: (selected_candidates, overall_best_candidate_for_diagnostics)
     """
     evaluated: List[MatchCandidate] = []
     min_single_ncc = max(0.68, args.thresh + 0.20)
@@ -1266,7 +1266,7 @@ def select_candidates_for_image(
             label=st.name, kind="stamp", hits=hits, best_info=best_info, rank_score=r_score, stamp_obj=st
         )
         evaluated.append(cand)
-        # 单模板极高置信度匹配时提前终止，省去多余模板扫描
+        # Early-stop when a single template matches with very high confidence
         if not args.multi_stamp and len(hits) >= 5 and best_info[0] >= 0.86:
             break
 
@@ -1275,7 +1275,7 @@ def select_candidates_for_image(
             return False
         if len(c.hits) >= 2:
             return True
-        # 密集单角标（占满框的多行文字，无稀疏长虚线）放宽单处命中阈值，避免局部被遮挡时漏掉
+        # Relax single-hit threshold for dense corner logos (no sparse outer dashes) to tolerate partial occlusion
         is_dense_logo = (
             c.kind == "stamp"
             and c.stamp_obj is not None
@@ -1287,7 +1287,7 @@ def select_candidates_for_image(
 
     reliable = [c for c in evaluated if is_reliable(c)]
 
-    # 若没有任何图片模板可靠命中，则尝试可选的文字渲染兜底
+    # If no image template matched reliably, try optional font-rendered text fallback
     if not reliable and fallback_texts and font_info is not None:
         font_sizes = list(range(args.min_size, args.max_size + 1, 2))
         for txt in fallback_texts:
@@ -1301,7 +1301,7 @@ def select_candidates_for_image(
             evaluated.append(cand)
         reliable = [c for c in evaluated if is_reliable(c)]
 
-    # 更新整体诊断最佳候选
+    # Update overall best candidate for diagnostics
     overall_best = max(evaluated, key=lambda c: c.rank_score) if evaluated else None
 
     if not reliable:
@@ -1316,7 +1316,7 @@ def select_candidates_for_image(
 
 
 # ---------------------------------------------------------------------------
-# 可选 VLM 辅助定位与验收闭环（兼容 Basalt / OpenAI Chat Completions 接口）
+# Optional VLM overlay-text detection and verification loop (OpenAI / Basalt compatible)
 # ---------------------------------------------------------------------------
 
 def _encode_image_b64(img_bgr: np.ndarray, max_side: int = 1600, quality: int = 90, img_format: str = "jpg") -> Tuple[str, str]:
@@ -1330,12 +1330,12 @@ def _encode_image_b64(img_bgr: np.ndarray, max_side: int = 1600, quality: int = 
     if fmt == "png":
         ok, buf = cv2.imencode(".png", work)
         if not ok:
-            raise RuntimeError("PNG 编码失败")
+            raise RuntimeError("PNG encode failed")
         return base64.b64encode(buf.tobytes()).decode("ascii"), "image/png"
     q = max(1, min(100, int(quality)))
     ok, buf = cv2.imencode(".jpg", work, [cv2.IMWRITE_JPEG_QUALITY, q])
     if not ok:
-        raise RuntimeError("JPEG 编码失败")
+        raise RuntimeError("JPEG encode failed")
     return base64.b64encode(buf.tobytes()).decode("ascii"), "image/jpeg"
 
 
@@ -1365,7 +1365,7 @@ def build_vlm_payload(
     think_budget: Optional[int] = None,
     extra_json: Optional[object] = None,
 ) -> Dict[str, object]:
-    """构建兼容 OpenAI / llama.cpp / Basalt / vLLM 的 VLM 请求体，支持思考预算与自定义参数。"""
+    """Build an OpenAI / llama.cpp / Basalt / vLLM compatible VLM payload with thinking-budget and extra JSON support."""
     payload: Dict[str, object] = {
         "model": model,
         "temperature": float(temperature),
@@ -1393,7 +1393,7 @@ def build_vlm_payload(
                     if isinstance(parsed, dict):
                         payload.update(parsed)
                 except json.JSONDecodeError as e:
-                    print(f"  [VLM extra_json 解析失败，已忽略] {e}")
+                    print(f"  [VLM extra_json parse error, ignored] {e}")
         elif isinstance(extra_json, dict):
             payload.update(extra_json)
     return payload
@@ -1404,7 +1404,7 @@ _VLM_COOLDOWN_MSG_PRINTED = False
 
 
 def _enhance_for_vlm_detection(img_bgr: np.ndarray) -> np.ndarray:
-    """局部自适应对比度增强（CLAHE + 轻锐化），仅用于让极浅低对比水印在 VLM 眼中显形（修补仍用原图）。"""
+    """Local adaptive contrast boost (CLAHE + mild unsharp) for VLM detection of faint text; inpainting still uses original RGB."""
     lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
     clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
@@ -1502,19 +1502,19 @@ def vlm_chat_json(
                 _VLM_COOLDOWN_UNTIL = time.time() + 12.0
                 if not _VLM_COOLDOWN_MSG_PRINTED:
                     _VLM_COOLDOWN_MSG_PRINTED = True
-                    print("  [VLM 内存不足冷却 12s] 建议调低服务端 --resident-budget-gib 或在网页端关闭思考模式/调小最长边")
+                    print("  [VLM low-RAM cooldown 12s] Lower server --resident-budget-gib, disable thinking, or reduce max_side")
                 return None
             if e.code >= 500 and attempt == 0:
                 time.sleep(0.5)
                 continue
-            print(f"  [VLM 调用失败] {e}")
+            print(f"  [VLM error] {e}")
             return None
         except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as e:
             if attempt == 0 and isinstance(e, TimeoutError):
                 continue
             if "10061" in str(e) or "Connection refused" in str(e):
                 _VLM_COOLDOWN_UNTIL = time.time() + 10.0
-            print(f"  [VLM 调用失败] {e}")
+            print(f"  [VLM error] {e}")
             return None
     return None
 
@@ -1550,9 +1550,9 @@ def build_vlm_stroke_mask(
     dilate_px: int = 3,
 ) -> np.ndarray:
     """
-    在 VLM 检测框内提取「逐笔画」修补掩膜，避免把整块实心大矩形塞给 LaMa 导致边缘/纹理糊成灰雾。
-    - 优先用有符号高通 + 白顶帽抓浅色/半透明白字；若前景过少则尝试黑顶帽抓深色半透明字；
-    - 仅当框内几乎提取不到任何笔画（极浅无轮廓水印）时，才回退为紧贴的小矩形。
+    Extract a stroke-level inpainting mask inside a VLM box so LaMa does not blur object edges/textures into a gray rectangle.
+    - Uses signed high-pass + white top-hat for light text; falls back to black top-hat for dark translucent text if sparse;
+    - Falls back to a tight rectangle only when virtually no strokes can be segmented (ultra-faint text).
     """
     H, W = img_bgr.shape[:2]
     eff_pad = max(2, min(int(pad), 10))
@@ -1609,7 +1609,7 @@ def build_vlm_stroke_mask(
 def _parse_vlm_overlay_items(
     obj: Optional[Dict[str, object]], W: int, H: int, max_area_ratio: float = 0.50
 ) -> List[Tuple[Tuple[int, int, int, int], str]]:
-    """解析新版 items:[{text, box}] 或旧版 boxes:[[...]]，返回 [((x1,y1,x2,y2), text), ...]。"""
+    """Parse items:[{text, box}] or legacy boxes:[[...]] into [((x1,y1,x2,y2), text), ...]."""
     if not obj or not obj.get("found"):
         return []
     out: List[Tuple[Tuple[int, int, int, int], str]] = []
@@ -1628,7 +1628,7 @@ def _parse_vlm_overlay_items(
 
 
 def _parse_vlm_overlay_boxes(obj: Optional[Dict[str, object]], W: int, H: int, max_area_ratio: float = 0.50) -> List[Tuple[int, int, int, int]]:
-    """同时兼容新版 items:[{text, box}] 与旧版 boxes:[[...]] 格式。"""
+    """Compatibility wrapper accepting both items:[{text, box}] and legacy boxes:[[...]]."""
     return [b for b, _ in _parse_vlm_overlay_items(obj, W, H, max_area_ratio=max_area_ratio)]
 
 
@@ -1641,10 +1641,10 @@ def try_save_vlm_stamps(
     log_cb=None,
 ) -> List[str]:
     """
-    安全地将 VLM 检出的干净新水印自动提取为透明 RGBA 模板并存入 stamps/：
-      - 严格质量门禁：仅提取外圈背景平整且高对比度的样本（拒绝花背景灰雾块）；
-      - 自动去重：与 stamps/ 已有模板全图比对（cc >= dup_cc 跳过）；
-      - 热加载：新模板立刻追加到 stamps_list，后续图片可直接走高速 OpenCV 匹配。
+    Safely extract and save clean VLM-detected watermarks as transparent RGBA templates in stamps/:
+      - Quality gate: accepts only flat, high-contrast backgrounds (rejects noisy/textured crops);
+      - Dedup: checks full-template correlation against existing stamps/ (skips if cc >= dup_cc);
+      - Hot-load: appends new StampTemplate to stamps_list for immediate OpenCV matching on subsequent images.
     """
     def _log(msg: str) -> None:
         if log_cb is not None:
@@ -1655,7 +1655,7 @@ def try_save_vlm_stamps(
     try:
         import auto_discover_stamps as ads
     except Exception as e:
-        _log(f"  [自动存模板跳过] 无法导入 auto_discover_stamps: {e}")
+        _log(f"  [Auto-save skipped] Failed to import auto_discover_stamps: {e}")
         return []
 
     H, W = img_bgr.shape[:2]
@@ -1695,8 +1695,8 @@ def try_save_vlm_stamps(
             st = load_stamp_template(out_p)
             stamps_list.append(st)
         except Exception as e:
-            _log(f"  [自动存模板警告] 已保存 {out_name} 但热加载失败: {e}")
-        _log(f"  [已自动沉淀模板] {out_name} ({rgba.shape[1]}x{rgba.shape[0]}, 占比={fill:.1%}, bg_std={bg_std:.1f})")
+            _log(f"  [Auto-save warning] Saved {out_name} but hot-load failed: {e}")
+        _log(f"  [Stamp saved] {out_name} ({rgba.shape[1]}x{rgba.shape[0]}, fill={fill:.1%}, bg_std={bg_std:.1f})")
         saved_names.append(out_name)
     return saved_names
 
@@ -1745,8 +1745,8 @@ def _vlm_expand_if_touching(
     vlm_opts: Optional[Dict[str, object]] = None,
 ) -> List[Tuple[int, int, int, int]]:
     """
-    若 VLM 检出的水印框贴近局部裁块内部边缘（说明很可能被裁块截断，如宽横幅/长域名），
-    自动朝贴边方向倍增扩窗重扫（最多 max_rounds 轮），直到框四周留出安全边距或到达原图边界。
+    When a VLM box touches an inner crop edge (likely a wide banner or long domain clipped by the crop),
+    progressively expand the crop toward the touched edge(s) (up to max_rounds) until safe margins remain.
     """
     H, W = img_bgr.shape[:2]
     rx1, ry1, rx2, ry2 = init_crop
@@ -1769,14 +1769,14 @@ def _vlm_expand_if_touching(
         if not (touch_l or touch_r or touch_t or touch_b):
             break
 
-        # 首轮按裁块/原图宽度的显著比例扩窗；后续若仍贴边则直接拉到原图边界
+        # First round expands by a large fraction; later rounds stretch to the image border
         step_x = W if round_i >= 1 else max(int(round(cw * 1.6)), int(round(W * 0.35)))
         step_y = H if round_i >= 1 else max(int(round(ch * 1.2)), int(round(H * 0.16)))
         nx1 = max(0, rx1 - step_x) if touch_l else rx1
         nx2 = min(W, rx2 + step_x) if touch_r else rx2
         ny1 = max(0, ry1 - step_y) if touch_t else ry1
         ny2 = min(H, ry2 + step_y) if touch_b else ry2
-        # 水平扩窗时顺便给垂直方向留点缓冲，防止斜排文字上下轻微出界
+        # Add vertical margin during horizontal expansion to catch tilted banners
         if touch_l or touch_r:
             pad_v = max(24, int(round((uy2 - uy1) * 0.35)))
             ny1 = max(0, min(ny1, uy1 - pad_v))
@@ -1784,7 +1784,7 @@ def _vlm_expand_if_touching(
         if (nx1, ny1, nx2, ny2) == (rx1, ry1, rx2, ry2):
             break
 
-        # 若扩窗后变成宽横幅，围绕检测到的水印纵带收紧无效空白高度以保持文字清晰度
+        # Trim excess empty vertical height on very wide banners to preserve text resolution
         if (nx2 - nx1) > max(768, 2 * (ny2 - ny1)):
             bh = max(48, uy2 - uy1)
             band_pad = max(90, int(round(bh * 1.1)))
@@ -1799,9 +1799,9 @@ def _vlm_expand_if_touching(
             img_bgr, (rx1, ry1, rx2, ry2), url, model, timeout, hint_names, max_side=eff_max_side, vlm_opts=vlm_opts
         )
         if not new_boxes:
-            # 扩窗失败/漏检时保留上一轮有效框，不丢失命中
+            # Keep previous valid boxes if expansion misses
             break
-        # 仅当新框确实覆盖了更多面积或更多位置时采纳
+        # Adopt expanded detection only when it covers at least comparable area
         old_area = (ux2 - ux1) * (uy2 - uy1)
         nx_u1 = min(b[0] for b in new_boxes)
         ny_u1 = min(b[1] for b in new_boxes)
@@ -1825,7 +1825,7 @@ def vlm_detect_watermarks_labeled(
     candidate_box: Optional[Tuple[int, int, int, int]] = None,
     vlm_opts: Optional[Dict[str, object]] = None,
 ) -> List[Tuple[Tuple[int, int, int, int], str]]:
-    """与 vlm_detect_watermarks 相同，但保留 VLM 返回的短文本标签，供自动沉淀新模板命名。"""
+    """Same as vlm_detect_watermarks, but keeps short text labels for naming auto-saved templates."""
     H, W = img_bgr.shape[:2]
 
     def clamp_box(x1: int, y1: int, x2: int, y2: int) -> Tuple[int, int, int, int]:
@@ -1849,7 +1849,7 @@ def vlm_detect_watermarks_labeled(
     if full_items:
         return full_items
 
-    # 2) 低对比度兜底：若原图未检测到，用 CLAHE 增强版再扫一次（修补仍作用在原图上）
+    # 2) Low-contrast fallback: retry with CLAHE-enhanced view (inpainting still runs on original RGB)
     enh_bgr = _enhance_for_vlm_detection(img_bgr)
     obj_enh = vlm_chat_json(url, model, prompt, enh_bgr, max_side=max_side, timeout=timeout, max_tokens=1024, vlm_opts=vlm_opts)
     del enh_bgr
@@ -1893,10 +1893,9 @@ def vlm_detect_watermarks(
     vlm_opts: Optional[Dict[str, object]] = None,
 ) -> List[Tuple[int, int, int, int]]:
     """
-    分阶段检测图中所有「后贴/叠加文字与水印」（排除实景物体原本印有的文字，如床单/衣服/海报 logo）：
-      1) 优先做一次全图叠加文字检测（一次调用即可同时命中中段 @账号、底部多行声明、宽横幅等）；
-      2) 若全图未发现（如 4K 大图里极小或半过曝角标），再回退到 OpenCV 候选框 + 四角高分紧裁块，
-         且任何命中框若贴近裁块内部边缘则自动扩窗重扫直到完整包住。
+    Staged detection of all digitally overlaid text/watermarks (excluding real scene text on objects):
+      1) Run a full-image pass first (catches mid-image handles, multi-line notices, banners in one call);
+      2) Fall back to candidate and tight corner crops with edge-touch auto-expansion when full-image misses.
     """
     return [b for b, _ in vlm_detect_watermarks_labeled(
         img_bgr, url, model, max_side=max_side, timeout=timeout,
@@ -1912,7 +1911,7 @@ def vlm_verify_patch(
     timeout: float = 60.0,
     vlm_opts: Optional[Dict[str, object]] = None,
 ) -> Tuple[bool, List[Tuple[int, int, int, int]]]:
-    """裁剪修补区域周围局部视图交由 VLM 验收，按框宽高比例自适应留白避免宽横幅被缩成小字。"""
+    """Crop around the repaired box (proportional padding) and ask VLM to check for residual fragments."""
     H, W = img_bgr.shape[:2]
     x1, y1, x2, y2 = box
     bw, bh = max(1, x2 - x1), max(1, y2 - y1)
@@ -1945,51 +1944,51 @@ def vlm_verify_patch(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="多文案半透明白字水印批量去除工具 v3.0（目录隔离 + 自动选模板 + 自动跳过已完成）")
-    p.add_argument("input", nargs="?", help="输入图片或文件夹（默认 ./input）")
-    p.add_argument("--stamp", help="强制只使用某一张模板图（不填则自动遍历 ./stamps）")
-    p.add_argument("--stamps-dir", help="多模板目录（默认 ./stamps）")
-    p.add_argument("-o", "--output", help="成品输出目录或单图输出路径（默认 ./output）")
-    p.add_argument("--debug-dir", help="调试图输出目录（默认 ./debug，与 output 隔离）")
-    p.add_argument("-t", "--texts", help="可选文字兜底，多个文案用逗号分隔，例如：\"示例水印A,示例水印B\"")
-    p.add_argument("--font", help="文字兜底模式自定义字体路径")
+    p = argparse.ArgumentParser(description="Multi-template semi-transparent watermark batch remover v3.0")
+    p.add_argument("input", nargs="?", help="Input image or folder (default: ./input)")
+    p.add_argument("--stamp", help="Force a single template image (default: sweep ./stamps)")
+    p.add_argument("--stamps-dir", help="Templates directory (default: ./stamps)")
+    p.add_argument("-o", "--output", help="Output folder or single-file path (default: ./output)")
+    p.add_argument("--debug-dir", help="Debug visualization directory (default: ./debug)")
+    p.add_argument("-t", "--texts", help='Optional comma-separated text fallback, e.g. "SampleA,SampleB"')
+    p.add_argument("--font", help="Custom font path for text fallback")
     p.add_argument("--font-index", type=int, default=0)
-    p.add_argument("--angle", type=float, default=25.0, help="文字兜底估计倾角（默认 25°）")
-    p.add_argument("--angle-range", type=float, default=8.0, help="文字兜底角度半宽（默认 ±8°）")
-    p.add_argument("--stamp-angle-search", type=float, default=16.0, help="模板角度搜索半宽（默认 ±16°）")
-    p.add_argument("--min-scale", type=float, default=0.35, help="模板最小缩放比例（默认 0.35）")
-    p.add_argument("--max-scale", type=float, default=2.50, help="模板最大缩放比例（默认 2.50）")
-    p.add_argument("--min-size", type=int, default=16, help="文字兜底最小字号")
-    p.add_argument("--max-size", type=int, default=42, help="文字兜底最大字号")
-    p.add_argument("--thresh", type=float, default=0.45, help="常规命中 NCC 阈值（默认 0.45）")
-    p.add_argument("--edge-thresh", type=float, default=0.40, help="边缘截断水印 Masked NCC 阈值（默认 0.40）")
-    p.add_argument("--multi-stamp", action="store_true", help="允许同一张图同时去除多个不同模板的水印")
-    p.add_argument("--no-grid", action="store_true", help="关闭规则晶格外推补全")
-    p.add_argument("--no-edge-scan", action="store_true", help="关闭非网格边缘扩边扫描")
-    p.add_argument("--mask-thr", type=float, default=0.13, help="笔画修补掩膜阈值（默认 0.13，更小覆盖更多光晕）")
-    p.add_argument("--dilate", type=int, default=2, help="笔画修补掩膜膨胀次数（默认 2）")
-    p.add_argument("--close-k", type=int, default=-1, help="笔画修补掩膜闭运算核大小（默认 -1 自动：稀疏/细字=3，高密度实心块角标=15；0 为关闭）")
-    p.add_argument("--alpha", type=float, default=None, help="auto 模式下手动锁定不透明度")
+    p.add_argument("--angle", type=float, default=25.0, help="Estimated angle for text fallback (default: 25 deg)")
+    p.add_argument("--angle-range", type=float, default=8.0, help="Angle search half-width for text fallback (default: +/-8 deg)")
+    p.add_argument("--stamp-angle-search", type=float, default=16.0, help="Angle search half-width for stamps (default: +/-16 deg)")
+    p.add_argument("--min-scale", type=float, default=0.35, help="Minimum template scale (default: 0.35)")
+    p.add_argument("--max-scale", type=float, default=2.50, help="Maximum template scale (default: 2.50)")
+    p.add_argument("--min-size", type=int, default=16, help="Minimum font size for text fallback")
+    p.add_argument("--max-size", type=int, default=42, help="Maximum font size for text fallback")
+    p.add_argument("--thresh", type=float, default=0.45, help="NCC threshold for normal hits (default: 0.45)")
+    p.add_argument("--edge-thresh", type=float, default=0.40, help="Masked NCC threshold for clipped edges (default: 0.40)")
+    p.add_argument("--multi-stamp", action="store_true", help="Remove multiple different templates from the same image")
+    p.add_argument("--no-grid", action="store_true", help="Disable regular lattice extrapolation")
+    p.add_argument("--no-edge-scan", action="store_true", help="Disable masked NCC edge scanning")
+    p.add_argument("--mask-thr", type=float, default=0.13, help="Inpainting mask threshold (default: 0.13)")
+    p.add_argument("--dilate", type=int, default=2, help="Inpainting mask dilation iterations (default: 2)")
+    p.add_argument("--close-k", type=int, default=-1, help="Mask close kernel (-1=auto: sparse/thin=3, dense block=15; 0=off)")
+    p.add_argument("--alpha", type=float, default=None, help="Manual alpha override in auto mode")
     p.add_argument("--mode", choices=["inpaint", "auto"], default="inpaint",
-                   help="inpaint=统一窄笔画修补（搭配 lama 最稳，默认）；auto=先尝试带残差自检的逆混合")
-    p.add_argument("--cleanup", choices=["lama", "telea", "none"], default="lama", help="修补后端（默认 lama）")
-    p.add_argument("--overwrite", action="store_true", help="覆盖 output/ 里已存在的同名成品")
-    p.add_argument("--copy-unmatched", action="store_true", help="将未匹配（无水印）的原图原样复制到 output/（保留原格式与字节）")
-    p.add_argument("--vlm-url", help="可选：兼容 OpenAI 的本地 VLM 接口地址（如 http://127.0.0.1:8080/v1/chat/completions），用于未匹配图兜底定位")
-    p.add_argument("--vlm-model", default="basalt-model", help="VLM 模型名（默认 basalt-model）")
-    p.add_argument("--vlm-max-side", type=int, default=1600, help="送入 VLM 定位的最大边长（默认 1600，0=不缩放原尺寸）")
-    p.add_argument("--vlm-img-format", choices=["jpg", "png"], default="jpg", help="送入 VLM 的图片编码格式（jpg 或 无损 png，默认 jpg）")
-    p.add_argument("--vlm-jpeg-quality", type=int, default=90, help="送入 VLM 的 JPEG 质量（默认 90，建议 90~95）")
-    p.add_argument("--vlm-pad", type=int, default=12, help="VLM 粗框外扩像素（默认 12）")
-    p.add_argument("--vlm-timeout", type=float, default=60.0, help="VLM 单次请求超时秒数（默认 60）")
-    p.add_argument("--vlm-max-tokens", type=int, default=1024, help="VLM 最大输出 token 数（默认 1024）")
-    p.add_argument("--vlm-temperature", type=float, default=0.0, help="VLM 采样温度（默认 0.0）")
-    p.add_argument("--vlm-think-mode", choices=["auto", "off", "on"], default="auto", help="VLM 思考开关：auto=跟随服务端 / off=关闭 / on=开启")
-    p.add_argument("--vlm-think-budget", type=int, default=-1, help="VLM 思考 token 预算（-1=不传，0=关闭思考，>0=上限 token 数）")
-    p.add_argument("--vlm-extra-json", default="", help="附加到 VLM 请求体的自定义 JSON 对象（如 '{\"top_p\":0.9}'）")
-    p.add_argument("--vlm-save-stamps", action="store_true", help="VLM 检出干净均匀底新水印时自动提取透明模板存入 stamps/ 并去重热加载")
-    p.add_argument("--vlm-verify", action="store_true", help="启用 VLM 修补后局部验收：发现残留自动外扩重试一次，仍残留写入 output/_review.txt")
-    p.add_argument("--debug", action="store_true", help="在 debug/ 中输出标注框与模板提取图")
+                   help="inpaint=stroke inpainting (default, best with lama); auto=try verified alpha unblending first")
+    p.add_argument("--cleanup", choices=["lama", "telea", "none"], default="lama", help="Inpainting backend (default: lama)")
+    p.add_argument("--overwrite", action="store_true", help="Overwrite existing files in output/")
+    p.add_argument("--copy-unmatched", action="store_true", help="Copy unmatched input images verbatim to output/")
+    p.add_argument("--vlm-url", help="Optional OpenAI-compatible VLM endpoint URL (e.g. http://127.0.0.1:8080/v1/chat/completions)")
+    p.add_argument("--vlm-model", default="basalt-model", help="VLM model name (default: basalt-model)")
+    p.add_argument("--vlm-max-side", type=int, default=1600, help="Full-image max side for VLM (default: 1600; 0=original resolution)")
+    p.add_argument("--vlm-img-format", choices=["jpg", "png"], default="jpg", help="Image encoding for VLM (jpg or lossless png; default: jpg)")
+    p.add_argument("--vlm-jpeg-quality", type=int, default=90, help="JPEG quality for VLM (default: 90)")
+    p.add_argument("--vlm-pad", type=int, default=12, help="VLM box padding in pixels (default: 12)")
+    p.add_argument("--vlm-timeout", type=float, default=60.0, help="Per-request VLM timeout in seconds (default: 60)")
+    p.add_argument("--vlm-max-tokens", type=int, default=1024, help="VLM max output tokens (default: 1024)")
+    p.add_argument("--vlm-temperature", type=float, default=0.0, help="VLM sampling temperature (default: 0.0)")
+    p.add_argument("--vlm-think-mode", choices=["auto", "off", "on"], default="auto", help="Thinking toggle: auto / off / on")
+    p.add_argument("--vlm-think-budget", type=int, default=-1, help="Thinking token budget (-1=omit, 0=disable, >0=cap)")
+    p.add_argument("--vlm-extra-json", default="", help='Extra JSON object merged into VLM payload (e.g. \'{"top_p":0.9}\')')
+    p.add_argument("--vlm-save-stamps", action="store_true", help="Auto-save clean uniform-bg VLM hits to stamps/ (deduped & hot-loaded)")
+    p.add_argument("--vlm-verify", action="store_true", help="Verify repaired patches with VLM; retry once and log persistent issues to output/_review.txt")
+    p.add_argument("--debug", action="store_true", help="Write annotated debug images and extracted stamps to debug/")
     return p
 
 
@@ -2003,17 +2002,17 @@ def main() -> int:
     stamps_dir = Path(clean_path_str(args.stamps_dir)) if args.stamps_dir else (base_dir / "stamps")
     debug_dir = Path(clean_path_str(args.debug_dir)) if args.debug_dir else (base_dir / "debug")
 
-    # 零参数首次运行时自动初始化目录结构
+    # Initialize working directories on first zero-arg run
     if not args.input and not in_path.exists():
         in_path.mkdir(parents=True, exist_ok=True)
         stamps_dir.mkdir(parents=True, exist_ok=True)
         out_arg.mkdir(parents=True, exist_ok=True)
-        print(f"[初始化] 已创建工作目录：{in_path.name}/、{stamps_dir.name}/、{out_arg.name}/")
-        print("请把待处理原图放进 input/，把每种水印的暗底截图放进 stamps/，再重新运行本脚本。")
+        print(f"[Init] Created directories: {in_path.name}/, {stamps_dir.name}/, {out_arg.name}/")
+        print("Place source images in input/, watermark templates in stamps/, then re-run.")
         return 0
 
     if not in_path.exists():
-        print(f"[错误] 输入路径不存在: {in_path}")
+        print(f"[Error] Input path not found: {in_path}")
         return 1
 
     stamps = collect_stamps(args, base_dir)
@@ -2022,8 +2021,8 @@ def main() -> int:
 
     if not stamps and not fallback_texts:
         stamps_dir.mkdir(parents=True, exist_ok=True)
-        print(f"[错误] 在 {stamps_dir} 中未找到任何模板图，且未指定 -t/--texts。")
-        print("请为每种水印文案截取一张暗背景清晰样本放入 stamps/，或使用 -t \"文案A,文案B\"。")
+        print(f"[Error] No templates found in {stamps_dir} and no -t/--texts provided.")
+        print('Add a clean dark-background sample to stamps/, or pass -t "TextA,TextB".')
         return 1
 
     single_file_out = in_path.is_file() and out_arg.suffix.lower() in IMAGE_EXTS
@@ -2034,10 +2033,10 @@ def main() -> int:
 
     images = collect_images(in_path, exclude_dirs)
     if not images:
-        print(f"[提示] 在 {in_path} 中未找到待处理图片。")
+        print(f"[Info] No images found in {in_path}.")
         return 0
 
-    # 开启 --debug 时，将各模板提取结果统一保存在 debug/_stamps/（不污染 output/）
+    # Save extracted template previews under debug/_stamps/ when --debug is enabled
     if args.debug and stamps:
         st_dbg_dir = debug_dir / "_stamps"
         for st in stamps:
@@ -2053,9 +2052,9 @@ def main() -> int:
     unmatched_records: List[Tuple[str, str]] = []
     stamp_hint_names = [st.name for st in stamps]
     if args.vlm_url:
-        print(f"[VLM] 已启用辅助模型: {args.vlm_model} @ {args.vlm_url} (verify={'ON' if args.vlm_verify else 'OFF'})")
+        print(f"[VLM] Enabled: {args.vlm_model} @ {args.vlm_url} (verify={'ON' if args.vlm_verify else 'OFF'})")
 
-    print(f"\n开始处理：共 {len(images)} 张图片 | 模板数：{len(stamps)} | 输出：{out_arg} | 模式：{args.mode}/{args.cleanup}\n")
+    print(f"\nStarting batch: {len(images)} images | stamps={len(stamps)} | out={out_arg} | {args.mode}/{args.cleanup}\n")
 
     for idx, img_path in enumerate(images, 1):
         if single_file_out:
@@ -2076,13 +2075,13 @@ def main() -> int:
             args.copy_unmatched and not same_dir_mode and not single_file_out and copy_path.exists()
         )
         if already_done and not args.overwrite:
-            print(f"[{idx}/{len(images)}] [跳过] {rel_key}（output 中已存在，加 --overwrite 可重跑）")
+            print(f"[{idx}/{len(images)}] [Skip] {rel_key} (exists in output; pass --overwrite to reprocess)")
             skipped_cnt += 1
             continue
 
         img = imread_unicode(img_path)
         if img is None:
-            print(f"[{idx}/{len(images)}] [跳过] 无法读取: {rel_key}")
+            print(f"[{idx}/{len(images)}] [Skip] Unable to read: {rel_key}")
             skipped_cnt += 1
             continue
 
@@ -2095,12 +2094,12 @@ def main() -> int:
         )
 
         if not selected:
-            diag = "无可用候选"
+            diag = "no candidate"
             if best_overall is not None:
                 b_sc, b_val, b_ang, b_loc, b_wh = best_overall.best_info
-                diag = f"最高分={best_overall.label} NCC={b_sc:.3f} scale/fs={b_val:.2f} da={b_ang:+.1f}°"
+                diag = f"best={best_overall.label} NCC={b_sc:.3f} scale/fs={b_val:.2f} da={b_ang:+.1f}°"
 
-            # OpenCV 未命中时，可选调用 Basalt VLM 检测图中所有叠加文字
+            # When OpenCV misses, optionally detect overlaid text via VLM
             if args.vlm_url:
                 vlm_opts = {
                     "max_tokens": args.vlm_max_tokens,
@@ -2149,7 +2148,7 @@ def main() -> int:
                             if not is_clean:
                                 rmask = np.zeros(gray.shape, dtype=np.uint8)
                                 for rb in res_boxes:
-                                    # 复修也走逐笔画掩膜，避免越修越糊
+                                    # Retry also uses stroke-level masks to avoid over-blurring
                                     rmask = cv2.bitwise_or(rmask, build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
                                 out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box)
                                 vlm_retry_cnt += 1
@@ -2161,10 +2160,10 @@ def main() -> int:
                         imwrite_unicode(dbg_path, vis_v)
                     vlm_fallback_cnt += 1
                     matched_stats["VLM"] = matched_stats.get("VLM", 0) + 1
-                    note = " [待复核]" if flagged else ""
+                    note = " [review]" if flagged else ""
                     if flagged:
                         review_records.append(rel_key)
-                    print(f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | 框数={len(padded_boxes)}{note} | ({diag}) -> {out_path}")
+                    print(f"[{idx}/{len(images)}] [VLM] {rel_key} | boxes={len(padded_boxes)}{note} | ({diag}) -> {out_path}")
                     _free_mem_if_needed(hp_cache, img.shape)
                     continue
 
@@ -2178,13 +2177,13 @@ def main() -> int:
             if args.copy_unmatched and not same_dir_mode and not single_file_out:
                 copy_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(img_path, copy_path)
-                print(f"[{idx}/{len(images)}] [未匹配-已复制] {rel_key} | {diag} -> {copy_path}")
+                print(f"[{idx}/{len(images)}] [Unmatched-copied] {rel_key} | {diag} -> {copy_path}")
             else:
-                print(f"[{idx}/{len(images)}] [未匹配] {rel_key} | {diag}")
+                print(f"[{idx}/{len(images)}] [Unmatched] {rel_key} | {diag}")
             unmatched_records.append((rel_key, diag))
             continue
 
-        # 对选中的每个模板分别补全晶格与边缘截断，并按中心去重合并
+        # Complete lattice & clipped-edge hits per matched template, then deduplicate by center
         all_hits: List[Tuple[str, Hit]] = []
         used_labels: List[str] = []
         grid_total, edge_total = 0, 0
@@ -2192,7 +2191,7 @@ def main() -> int:
             used_labels.append(cand.label)
             matched_stats[cand.label] = matched_stats.get(cand.label, 0) + 1
             if cand.stamp_obj is not None:
-                # 记忆本模板最佳尺寸/角度，加速后续同风格图片
+                # Cache best scale/angle to speed up subsequent images of the same series
                 cand.stamp_obj.hint_scale = cand.best_info[1]
                 cand.stamp_obj.hint_angle = cand.best_info[2]
 
@@ -2210,7 +2209,7 @@ def main() -> int:
             for h in cand.hits + extra_hits:
                 all_hits.append((cand.label, h))
 
-        # 多模板合并时避免重复框叠在同一位置
+        # Deduplicate overlapping boxes when merging multiple templates
         if len(selected) > 1:
             all_hits.sort(key=lambda t: t[1][0], reverse=True)
             deduped: List[Tuple[str, Hit]] = []
@@ -2231,7 +2230,7 @@ def main() -> int:
         stamp_map = {st.name: st for st in stamps}
         for lbl_name, (sc, x, y, tpl, _, _, src_tag) in all_hits:
             th, tw = tpl.shape
-            # 自动闭运算核：对高密度实心块角标（如 fill_ratio>=0.20）自动用 15x15 凸包填平字缝并留足边距，防止 LaMa 残留杂色斑点
+            # Auto close kernel: dense solid corner logos use 15x15 convex hull to fill letter gaps and avoid LaMa speckles
             st_meta = stamp_map.get(lbl_name)
             eff_close_k = args.close_k
             eff_dilate = args.dilate
@@ -2312,14 +2311,14 @@ def main() -> int:
             imwrite_unicode(dbg_path, vis)
 
         lbl_str = "+".join(used_labels)
-        note = " [待复核]" if flagged else ""
+        note = " [review]" if flagged else ""
         print(
-            f"[{idx}/{len(images)}] [完成] {rel_key} | 模板={lbl_str} | "
-            f"命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}) | "
-            f"逆混合={ok_cnt}, 修补={inp_cnt}{note} -> {out_path}"
+            f"[{idx}/{len(images)}] [Done] {rel_key} | stamps={lbl_str} | "
+            f"hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}) | "
+            f"unblend={ok_cnt}, inpaint={inp_cnt}{note} -> {out_path}"
         )
 
-    # 输出未匹配清单与待复核清单
+    # Write unmatched and review lists
     if not single_file_out:
         unmatched_log = out_dir / "_unmatched.txt"
         if unmatched_records:
@@ -2338,16 +2337,16 @@ def main() -> int:
         elif review_log.exists():
             review_log.unlink()
 
-    print("\n=== 批处理汇总 ===")
-    print(f"总计：{len(images)} 张 | 跳过：{skipped_cnt} 张 | 成功：{sum(matched_stats.values()) if not args.multi_stamp else len(images) - skipped_cnt - len(unmatched_records)} 张 | 未匹配：{len(unmatched_records)} 张")
+    print("\n=== Batch Summary ===")
+    print(f"Total: {len(images)} | Skipped: {skipped_cnt} | Success: {sum(matched_stats.values()) if not args.multi_stamp else len(images) - skipped_cnt - len(unmatched_records)} | Unmatched: {len(unmatched_records)}")
     if args.vlm_url:
-        print(f"VLM 统计：兜底修复={vlm_fallback_cnt} 张 | 验收复修={vlm_retry_cnt} 次 | 待人工复核={len(review_records)} 张")
+        print(f"VLM stats: fallback={vlm_fallback_cnt} | verify_retries={vlm_retry_cnt} | review={len(review_records)}")
     if matched_stats:
-        print("模板命中统计：" + ", ".join(f"{k}={v}张" for k, v in sorted(matched_stats.items(), key=lambda t: -t[1])))
+        print("Template hits: " + ", ".join(f"{k}={v}" for k, v in sorted(matched_stats.items(), key=lambda t: -t[1])))
     if unmatched_records and not single_file_out:
-        print(f"未匹配清单已写入：{out_dir / '_unmatched.txt'}（补充新截图到 stamps/ 后直接重跑即可，已完成的会自动跳过）")
+        print(f"Unmatched list saved to: {out_dir / '_unmatched.txt'}")
     if review_records and not single_file_out:
-        print(f"待人工复核清单已写入：{out_dir / '_review.txt'}（可用 fix_missed_gui.py 集中复核）")
+        print(f"Review list saved to: {out_dir / '_review.txt'}")
     return 0
 
 

@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-多文案半透明水印批量去除网页工作台 (batch_web.py v1.0)
+Unified dual-tab web workbench for batch watermark removal and manual click-fix (batch_web.py v1.0)
 
-基于纯 Python 标准库（http.server）+ 单文件 HTML5 界面的零依赖本地网页操作台，
-直接复用 remove_watermark_batch.py 的全部核心算法（稀疏主体匹配、刚性晶格补全、
-贴边窄带扫描、512×512 局部 LaMa、实心角标凸包掩膜、Basalt VLM 兜底定位与验收复修）。
+Zero-dependency local web console built on Python stdlib (http.server) + single-file HTML5.
+Directly reuses remove_watermark_batch.py, auto_discover_stamps.py, and fix_missed_gui.py
+(sharing a single SimpleLama instance across both tabs).
 
-核心特性：
-  1. 可视化模板管理：直接预览 stamps/ 模板缩略图、有效像素占比与自动策略（稀疏核心/实心凸包/常规），
-     支持网页上传新模板或删除旧模板；
-  2. 全参数可视化配置：一键开关 LaMa/Telea、缩放/角度范围、掩膜参数、--multi-stamp、
-     --copy-unmatched、--overwrite、--debug 以及 Basalt VLM 兜底 + 修补后自动验收；
-  3. Basalt VLM 一键测连：内置本地 OpenAI 兼容接口连通性探测与延迟显示；
-  4. 实时进度、统计与滚动日志：支持随时「停止」（安全结束当前张后停止）；
-  5. 交互式结果画廊：按「全部 / 成功 / VLM兜底 / 未匹配 / 待复核」筛选，
-     点击任意图片打开弹窗进行「原图 / 成品 / 调试框图」切换与可拖拽分屏对比（支持 ←/→ 翻页）；
-  6. 一键拉起 fix_missed_gui.py 浏览器补刀工作台；
-  7. 安全本地化：仅监听 127.0.0.1，所有 POST 接口校验随机 X-Token 防跨站调用。
+Core features:
+  1. Template management: preview stamps/, upload/delete templates, auto-strategy tags,
+     and one-click VLM auto-discovery.
+  2. Full parameter UI & persistence: matching/inpainting flags, VLM model/thinking-budget/
+     resolution/encoding settings, automatically saved to .workbench_config.json.
+  3. Built-in VLM connectivity probe with latency readout.
+  4. Live progress, stats, safe Stop, and scrolling logs.
+  5. Interactive 1:1 gallery with filter tabs, hover split-compare lightbox (zoom/pan),
+     and one-click jump into the embedded Manual Fix tab (/fix/).
+  6. Local-only security: binds to 127.0.0.1 with random X-Token CSRF protection.
 
-启动命令：
+Usage:
   python batch_web.py
   python batch_web.py --port 8766 --no-browser
 """
@@ -267,11 +266,11 @@ class BatchManager:
                     b64 = "data:image/png;base64," + base64.b64encode(_encode_png(rgba)).decode("ascii")
                     self._stamp_thumb_cache[ck] = (mtime, b64)
                 if st.core_bbox is not None:
-                    mode_tag = "稀疏核心匹配"
+                    mode_tag = "Sparse Core"
                 elif st.fill_ratio >= 0.14:
-                    mode_tag = "实心凸包掩膜"
+                    mode_tag = "Convex Hull"
                 else:
-                    mode_tag = "常规模板"
+                    mode_tag = "Standard"
                 items.append({
                     "file": p.name,
                     "name": st.name,
@@ -289,7 +288,7 @@ class BatchManager:
                     "w": 0,
                     "h": 0,
                     "fill": 0.0,
-                    "mode_tag": "读取失败",
+                    "mode_tag": "Read Error",
                     "desc": str(e),
                     "thumb": "",
                 })
@@ -351,13 +350,13 @@ class BatchManager:
         raw = base64.b64decode(data_b64)
         fn = _safe_filename(filename)
         if Path(fn).suffix.lower() not in rwb.IMAGE_EXTS:
-            raise ValueError("仅支持图片格式 (.png/.jpg/.webp/.bmp/.tif)")
+            raise ValueError("Unsupported image format (.png/.jpg/.webp/.bmp/.tif)")
         sdir = self.last_dirs["stamps"]
         sdir.mkdir(parents=True, exist_ok=True)
         out_p = sdir / fn
         out_p.write_bytes(raw)
         self._stamp_thumb_cache.pop(str(out_p.resolve()), None)
-        self._append_log(f"已上传模板: {fn}")
+        self._append_log(f"Uploaded template: {fn}")
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
     def delete_stamp(self, filename: str) -> Dict[str, object]:
@@ -365,10 +364,10 @@ class BatchManager:
         sdir = self.last_dirs["stamps"]
         p = (sdir / fn).resolve()
         if not rwb.is_inside_dir(p, sdir) or not p.is_file():
-            raise FileNotFoundError(f"找不到模板: {fn}")
+            raise FileNotFoundError(f"Template not found: {fn}")
         p.unlink()
         self._stamp_thumb_cache.pop(str(p), None)
-        self._append_log(f"已删除模板: {fn}")
+        self._append_log(f"Deleted template: {fn}")
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
     def probe_vlm(self, url: str, model: str, vlm_opts: Optional[Dict[str, object]] = None) -> Dict[str, object]:
@@ -444,25 +443,25 @@ class BatchManager:
     def launch_fix_gui(self) -> Dict[str, object]:
         gui_script = self.base_dir / "fix_missed_gui.py"
         if not gui_script.exists():
-            return {"ok": False, "error": "找不到 fix_missed_gui.py"}
+            return {"ok": False, "error": "fix_missed_gui.py not found"}
         out_dir = self.last_dirs["output"]
         st_dir = self.last_dirs["stamps"]
         cmd = [sys.executable, str(gui_script), str(out_dir), "--stamps-dir", str(st_dir)]
         subprocess.Popen(cmd, cwd=str(self.base_dir))
-        self._append_log("已启动浏览器补刀工作台 fix_missed_gui.py")
+        self._append_log("Launched fix_missed_gui.py")
         return {"ok": True}
 
     def stop_job(self) -> Dict[str, object]:
         if not self.running and not self.discover_running:
             return {"ok": True, "running": False, "discover_running": False}
         self.stop_event.set()
-        self._append_log("收到停止请求，将在当前图片处理完毕后停止...")
+        self._append_log("Stop requested; finishing current image before stopping...")
         return {"ok": True, "running": self.running, "discover_running": self.discover_running}
 
     def start_discover(self, cfg: Dict[str, object]) -> Dict[str, object]:
         with self.lock:
             if self.running or self.discover_running:
-                return {"ok": False, "error": "当前已有任务正在运行中，请等待完成或先停止"}
+                return {"ok": False, "error": "Another job is already running; wait or stop it first"}
             in_dir = self._resolve_dir(str(cfg.get("input_dir", "")), "input")
             st_dir = self._resolve_dir(str(cfg.get("stamps_dir", "")), "stamps")
             out_dir = self._resolve_dir(str(cfg.get("output_dir", "")), "output")
@@ -474,7 +473,7 @@ class BatchManager:
             self.discover_summary = None
             self.started_at = time.time()
             self.finished_at = 0.0
-            self.current_file = "VLM 自动发现模板中..."
+            self.current_file = "VLM auto-discovery..."
             self.logs = []
 
         self.worker = threading.Thread(
@@ -516,8 +515,8 @@ class BatchManager:
 
             um_file = (out_dir / "_unmatched.txt") if use_unmatched else None
             if use_unmatched and (um_file is None or not um_file.exists()):
-                self._append_log(f"[自动发现] 找不到未匹配清单: {um_file}，请先跑一次批处理或取消勾选。")
-                summary = {"ok": False, "error": "未找到 _unmatched.txt"}
+                self._append_log(f"[Discover] Unmatched list not found: {um_file}")
+                summary = {"ok": False, "error": "_unmatched.txt not found"}
                 return
             crops_dir = (dbg_dir / "_auto_discover") if save_crops else None
 
@@ -539,7 +538,7 @@ class BatchManager:
                 stop_check=self.stop_event.is_set,
             )
         except Exception as e:
-            self._append_log(f"[自动发现错误] {e}")
+            self._append_log(f"[Discover Error] {e}")
             summary = {"ok": False, "error": str(e)}
         finally:
             with self.lock:
@@ -552,7 +551,7 @@ class BatchManager:
     def start_job(self, cfg: Dict[str, object]) -> Dict[str, object]:
         with self.lock:
             if self.running or self.discover_running:
-                return {"ok": False, "error": "已有任务正在运行中"}
+                return {"ok": False, "error": "Another job is already running"}
             in_dir = self._resolve_dir(str(cfg.get("input_dir", "")), "input")
             st_dir = self._resolve_dir(str(cfg.get("stamps_dir", "")), "stamps")
             out_dir = self._resolve_dir(str(cfg.get("output_dir", "")), "output")
@@ -618,7 +617,7 @@ class BatchManager:
                 "img_quality": int(cfg.get("vlm_img_quality", 90) or 90),
             }
 
-            # 构建兼容 rwb.select_candidates_for_image 的命名空间对象
+            # Build argparse.Namespace compatible with rwb.select_candidates_for_image
             args = argparse.Namespace(
                 thresh=thresh,
                 edge_thresh=edge_thresh,
@@ -634,7 +633,7 @@ class BatchManager:
             )
 
             if not in_dir.exists():
-                self._append_log(f"[错误] 输入目录不存在: {in_dir}")
+                self._append_log(f"[Error] Input directory not found: {in_dir}")
                 return
 
             stamps: List[rwb.StampTemplate] = []
@@ -644,14 +643,14 @@ class BatchManager:
                         try:
                             st = rwb.load_stamp_template(p)
                             stamps.append(st)
-                            self._append_log(f"[模板] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (占比={st.fill_ratio:.1%})")
+                            self._append_log(f"[Stamp] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (fill={st.fill_ratio:.1%})")
                         except Exception as e:
-                            self._append_log(f"[跳过模板] {p.name}: {e}")
+                            self._append_log(f"[Skip stamp] {p.name}: {e}")
 
             fallback_texts = rwb.parse_texts_arg(texts_raw)
             font_info = rwb.find_default_font()
             if not stamps and not fallback_texts:
-                self._append_log(f"[错误] 在 {st_dir} 中未找到任何模板，且未填写兜底文案。")
+                self._append_log(f"[Error] No templates found in {st_dir} and no text fallback set.")
                 return
 
             exclude_dirs = [st_dir, dbg_dir]
@@ -659,7 +658,7 @@ class BatchManager:
                 exclude_dirs.append(out_dir)
             images = rwb.collect_images(in_dir, exclude_dirs)
             if not images:
-                self._append_log(f"[提示] 在 {in_dir} 中未找到待处理图片。")
+                self._append_log(f"[Info] No images found in {in_dir}.")
                 return
 
             with self.lock:
@@ -677,13 +676,13 @@ class BatchManager:
             review_records: List[str] = []
 
             self._append_log(
-                f"开始批处理：{len(images)} 张 | 模板 {len(stamps)} 个 | {mode}/{cleanup}"
+                f"Starting batch: {len(images)} images | stamps={len(stamps)} | {mode}/{cleanup}"
                 + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'})" if vlm_url else "")
             )
 
             for idx, img_path in enumerate(images, 1):
                 if self.stop_event.is_set():
-                    self._append_log("已按用户请求停止批处理。")
+                    self._append_log("Batch stopped on user request.")
                     break
 
                 rel_path = img_path.relative_to(in_dir)
@@ -707,8 +706,8 @@ class BatchManager:
                         self.results.append({
                             "name": rel_key,
                             "status": "skipped",
-                            "label": "跳过",
-                            "info": "output 中已存在",
+                            "label": "Skip",
+                            "info": "exists in output/",
                             "input_rel": rel_key,
                             "output_rel": out_rel if out_path.exists() else copy_rel,
                             "debug_rel": dbg_rel if dbg_path.exists() else "",
@@ -720,7 +719,7 @@ class BatchManager:
                     with self.lock:
                         self.skipped += 1
                         self.done += 1
-                    self._append_log(f"[{idx}/{len(images)}] [跳过] 无法读取 {rel_key}")
+                    self._append_log(f"[{idx}/{len(images)}] [Skip] Unable to read {rel_key}")
                     continue
 
                 t0 = time.perf_counter()
@@ -732,14 +731,14 @@ class BatchManager:
                     gray, stamps, fallback_texts, font_info, args, hp_cache
                 )
 
-                # 未命中 -> VLM 兜底 或 标记未匹配
+                # Unmatched -> VLM fallback or mark unmatched
                 if not selected:
-                    diag = "无可用候选"
+                    diag = "no candidate"
                     b_sc = 0.0
                     b_loc, b_wh = (0, 0), (0, 0)
                     if best_overall is not None:
                         b_sc, b_val, b_ang, b_loc, b_wh = best_overall.best_info
-                        diag = f"最高分={best_overall.label} NCC={b_sc:.3f} s={b_val:.2f} da={b_ang:+.1f}°"
+                        diag = f"best={best_overall.label} NCC={b_sc:.3f} s={b_val:.2f} da={b_ang:+.1f}°"
 
                     if vlm_url:
                         cand_box = (b_loc[0], b_loc[1], b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]) if (b_sc > 0.18 and b_wh[0] > 0) else None
@@ -802,12 +801,12 @@ class BatchManager:
                                     "name": rel_key,
                                     "status": status_k,
                                     "label": "VLM",
-                                    "info": f"{len(padded_boxes)} 框 · {dt:.1f}s" + (" · 待复核" if flagged else ""),
+                                    "info": f"{len(padded_boxes)} boxes · {dt:.1f}s" + (" · review" if flagged else ""),
                                     "input_rel": rel_key,
                                     "output_rel": out_rel,
                                     "debug_rel": dbg_rel if debug else "",
                                 })
-                            self._append_log(f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | {len(padded_boxes)} 框{' [待复核]' if flagged else ''} ({dt:.1f}s)")
+                            self._append_log(f"[{idx}/{len(images)}] [VLM] {rel_key} | {len(padded_boxes)} boxes{' [review]' if flagged else ''} ({dt:.1f}s)")
                             rwb._free_mem_if_needed(hp_cache, img.shape)
                             continue
 
@@ -830,16 +829,16 @@ class BatchManager:
                         self.results.append({
                             "name": rel_key,
                             "status": "unmatched",
-                            "label": "未匹配",
-                            "info": diag + (" · 已原样复制" if copied else ""),
+                            "label": "Unmatched",
+                            "info": diag + (" · copied" if copied else ""),
                             "input_rel": rel_key,
                             "output_rel": copy_rel if copied else "",
                             "debug_rel": dbg_rel if (debug and dbg_path.exists()) else "",
                         })
-                    self._append_log(f"[{idx}/{len(images)}] [{'未匹配-已复制' if copied else '未匹配'}] {rel_key} | {diag}")
+                    self._append_log(f"[{idx}/{len(images)}] [{'Unmatched-copied' if copied else 'Unmatched'}] {rel_key} | {diag}")
                     continue
 
-                # OpenCV 命中 -> 补全晶格与边缘 + 修补
+                # OpenCV hit -> lattice & edge completion + inpaint
                 all_hits: List[Tuple[str, rwb.Hit]] = []
                 used_labels: List[str] = []
                 grid_total, edge_total = 0, 0
@@ -954,15 +953,15 @@ class BatchManager:
                         "name": rel_key,
                         "status": status_k,
                         "label": lbl_str,
-                        "info": f"命中 {len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}) · {dt:.1f}s" + (" · 待复核" if flagged else ""),
+                        "info": f"hits {len(all_hits)} (grid+{grid_total}, edge+{edge_total}) · {dt:.1f}s" + (" · review" if flagged else ""),
                         "input_rel": rel_key,
                         "output_rel": out_rel,
                         "debug_rel": dbg_rel if debug else "",
                     })
-                self._append_log(f"[{idx}/{len(images)}] [完成] {rel_key} | {lbl_str} | 命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}){' [待复核]' if flagged else ''} ({dt:.1f}s)")
+                self._append_log(f"[{idx}/{len(images)}] [Done] {rel_key} | {lbl_str} | hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}){' [review]' if flagged else ''} ({dt:.1f}s)")
                 rwb._free_mem_if_needed(hp_cache, img.shape)
 
-            # 写入清单
+            # Write summary lists
             unmatched_log = out_dir / "_unmatched.txt"
             if unmatched_records:
                 out_dir.mkdir(parents=True, exist_ok=True)
@@ -977,11 +976,11 @@ class BatchManager:
                 review_log.unlink()
 
             self._append_log(
-                f"=== 批处理结束 === 完成 {self.done}/{self.total} | 成功 {self.success} | 跳过 {self.skipped} | "
-                f"VLM兜底 {self.vlm_fallback} | 未匹配 {self.unmatched} | 待复核 {self.review}"
+                f"=== Batch Finished === done={self.done}/{self.total} | success={self.success} | skipped={self.skipped} | "
+                f"vlm_fallback={self.vlm_fallback} | unmatched={self.unmatched} | review={self.review}"
             )
         except Exception as e:
-            self._append_log(f"[致命错误] {e}")
+            self._append_log(f"[Fatal Error] {e}")
         finally:
             with self.lock:
                 self.running = False
@@ -990,7 +989,7 @@ class BatchManager:
 
 
 # ---------------------------------------------------------------------------
-# 单文件 HTML/CSS/JS 前端工作台
+# Single-file HTML/CSS/JS frontend workbench
 # ---------------------------------------------------------------------------
 
 BATCH_HTML = r"""<!DOCTYPE html>
@@ -2287,22 +2286,22 @@ def make_handler(mgr: BatchManager):
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="多文案半透明水印批量去除网页工作台 v1.0")
-    p.add_argument("--port", type=int, default=8766, help="本地服务端口（默认 8766；传 0 自动选择空闲端口）")
-    p.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    p = argparse.ArgumentParser(description="Unified web workbench for batch watermark removal and manual fix v1.0")
+    p.add_argument("--port", type=int, default=8766, help="Local server port (default: 8766; 0 = auto-select free port)")
+    p.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
     args = p.parse_args()
 
     mgr = BatchManager(Path.cwd())
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(mgr))
     port = server.server_address[1]
     url = f"http://127.0.0.1:{port}/"
-    print(f"[批量工作台已启动] {url}  （按 Ctrl+C 停止）", flush=True)
+    print(f"[Workbench started] {url}  (Press Ctrl+C to stop)", flush=True)
     if not args.no_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[已停止] 退出批量工作台。")
+        print("\n[Stopped] Exiting workbench.")
     finally:
         server.server_close()
     return 0
