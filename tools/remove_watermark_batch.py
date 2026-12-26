@@ -1653,6 +1653,9 @@ def try_save_vlm_stamps(
             print(msg, flush=True)
 
     try:
+        _here = str(Path(__file__).resolve().parent)
+        if _here not in sys.path:
+            sys.path.insert(0, _here)
         import auto_discover_stamps as ads
     except Exception as e:
         _log(f"  [Auto-save skipped] Failed to import auto_discover_stamps: {e}")

@@ -44,6 +44,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 import merge_stamps as ms
 import remove_watermark_batch as rwb
 
@@ -631,7 +635,8 @@ def main() -> int:
         timeout=args.vlm_timeout,
     )
     if args.auto_run and res.get("ok"):
-        cmd = [sys.executable, "remove_watermark_batch.py", str(in_dir), "--stamps-dir", str(stamps_dir), "--debug"]
+        batch_script = str(Path(__file__).resolve().parent / "remove_watermark_batch.py")
+        cmd = [sys.executable, batch_script, str(in_dir), "--stamps-dir", str(stamps_dir), "--debug"]
         print(f"\n[Auto-run] {' '.join(cmd)}\n", flush=True)
         return subprocess.call(cmd)
     return 0 if res.get("ok") else 1

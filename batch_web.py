@@ -48,6 +48,10 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+TOOLS_DIR = Path(__file__).resolve().parent / "tools"
+if TOOLS_DIR.is_dir() and str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
 import auto_discover_stamps as ads
 import fix_missed_gui as fg
 import remove_watermark_batch as rwb
@@ -441,7 +445,9 @@ class BatchManager:
         return _encode_png(im), "image/png"
 
     def launch_fix_gui(self) -> Dict[str, object]:
-        gui_script = self.base_dir / "fix_missed_gui.py"
+        gui_script = self.base_dir / "tools" / "fix_missed_gui.py"
+        if not gui_script.exists():
+            gui_script = self.base_dir / "fix_missed_gui.py"
         if not gui_script.exists():
             return {"ok": False, "error": "fix_missed_gui.py not found"}
         out_dir = self.last_dirs["output"]
@@ -1218,6 +1224,18 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .cmp-lbl { position: absolute; top: 8px; background: rgba(0,0,0,.74); color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 4px; pointer-events: none; }
   .m-zoom-pill { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(15, 19, 28, .85); border: 1px solid var(--border-hi); color: #cbd5e1; font-size: 11px; padding: 2px 10px; border-radius: 99px; pointer-events: none; font-variant-numeric: tabular-nums; display: none; }
   .m-zoom-pill.show { display: block; }
+  .m-nav-btn {
+    position: absolute; top: 50%; transform: translateY(-50%); z-index: 5;
+    width: 46px; height: 46px; border-radius: 50%;
+    background: rgba(18, 22, 31, .72); border: 1px solid rgba(255,255,255,.16);
+    color: #f1f5f9; font-size: 22px; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(6px); transition: .15s; user-select: none;
+  }
+  .m-nav-btn:hover:not(:disabled) { background: rgba(79, 124, 255, .85); border-color: transparent; transform: translateY(-50%) scale(1.06); }
+  .m-nav-btn:disabled { opacity: .2; cursor: default; }
+  .m-nav-btn.prev { left: 18px; }
+  .m-nav-btn.next { right: 18px; }
 
   .toast {
     position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
@@ -1413,11 +1431,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <button class="btn sm" data-view="output" data-i18n="view_out">成品</button>
     <button class="btn sm" data-view="input" data-i18n="view_in">原图</button>
     <button class="btn sm" data-view="debug" data-i18n="view_dbg">调试框图</button>
-    <button class="btn sm" id="mPrev">←</button>
-    <button class="btn sm" id="mNext">→</button>
-    <button class="btn sm" id="mClose" data-i18n="btn_close">关闭 (Esc)</button>
   </div>
-  <div class="modal-body" id="mBody"></div>
+  <div class="modal-body" id="mBodyWrap" style="padding:0">
+    <button class="m-nav-btn prev" id="mPrev" title="Prev (←)">‹</button>
+    <div id="mBody" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:16px;position:relative;overflow:hidden"></div>
+    <button class="m-nav-btn next" id="mNext" title="Next (→)">›</button>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -1777,6 +1796,8 @@ function renderModal() {
   $("mTitle").textContent = `[${modalIdx + 1}/${filteredResults.length}] ${item.name}`;
   $("mInfo").textContent = `${item.label} · ${item.info}`;
   document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === modalView));
+  $("mPrev").disabled = modalIdx <= 0;
+  $("mNext").disabled = modalIdx >= filteredResults.length - 1;
 
   const body = $("mBody");
   const inSrc = mediaUrl("input", item.input_rel);
@@ -1997,9 +2018,8 @@ document.querySelectorAll(".tab").forEach((b) => {
 document.querySelectorAll("[data-view]").forEach((b) => {
   b.onclick = () => { modalView = b.dataset.view; renderModal(); };
 });
-$("mClose").onclick = closeModal;
-$("mPrev").onclick = () => { if (modalIdx > 0) openModal(modalIdx - 1); };
-$("mNext").onclick = () => { if (modalIdx + 1 < filteredResults.length) openModal(modalIdx + 1); };
+$("mPrev").onclick = (e) => { e.stopPropagation(); if (modalIdx > 0) openModal(modalIdx - 1); };
+$("mNext").onclick = (e) => { e.stopPropagation(); if (modalIdx + 1 < filteredResults.length) openModal(modalIdx + 1); };
 window.addEventListener("keydown", (e) => {
   if (!$("modal").classList.contains("show")) return;
   if (e.key === "Escape") closeModal();

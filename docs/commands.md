@@ -17,38 +17,38 @@ python batch_web.py --port 8766 --no-browser
 
 ```bash
 # Sample 24 images and save extracted transparent RGBA templates into stamps/
-python auto_discover_stamps.py --sample 24
+python tools/auto_discover_stamps.py --sample 24
 
 # Mine new variants from output/_unmatched.txt and keep raw crops in debug/_auto_discover/
-python auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
+python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
 
 # Discover templates then automatically launch batch removal
-python auto_discover_stamps.py --vlm-url http://127.0.0.1:8080/v1/chat/completions --vlm-model basalt-model --auto-run
+python tools/auto_discover_stamps.py --vlm-url http://127.0.0.1:8080/v1/chat/completions --vlm-model basalt-model --auto-run
 ```
 
 ## 3. `remove_watermark_batch.py` (Batch CLI / 批量去除命令行)
 
 ```bash
 # Default run (resumes automatically, skips existing files in output/)
-python remove_watermark_batch.py
+python tools/remove_watermark_batch.py
 
 # Output debug boxes & extracted template previews to debug/
-python remove_watermark_batch.py --debug
+python tools/remove_watermark_batch.py --debug
 
 # Remove multiple different templates on the same image
-python remove_watermark_batch.py --multi-stamp
+python tools/remove_watermark_batch.py --multi-stamp
 
 # Font-rendered text fallback for images unmatched by stamps/
-python remove_watermark_batch.py -t "SampleA,SampleB" --angle 25 --angle-range 8
+python tools/remove_watermark_batch.py -t "SampleA,SampleB" --angle 25 --angle-range 8
 
 # Force reprocessing and overwrite existing outputs
-python remove_watermark_batch.py --overwrite
+python tools/remove_watermark_batch.py --overwrite
 
 # Copy unmatched originals verbatim into output/
-python remove_watermark_batch.py --copy-unmatched
+python tools/remove_watermark_batch.py --copy-unmatched
 
 # Enable VLM overlay-text detection (disabling thinking for speed) + post-inpaint verification
-python remove_watermark_batch.py --debug --copy-unmatched \
+python tools/remove_watermark_batch.py --debug --copy-unmatched \
   --vlm-url http://127.0.0.1:8080/v1/chat/completions \
   --vlm-model basalt-model \
   --vlm-think-mode off \
@@ -58,18 +58,18 @@ python remove_watermark_batch.py --debug --copy-unmatched \
   --vlm-verify
 
 # Auto-save clean uniform-background VLM hits into stamps/ (deduped & hot-loaded mid-batch)
-python remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/completions \
+python tools/remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/completions \
   --vlm-model basalt-model \
   --vlm-save-stamps
 
 # Send full original resolution (no resize) as lossless PNG to VLM
-python remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/completions \
+python tools/remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/completions \
   --vlm-model basalt-model \
   --vlm-max-side 0 \
   --vlm-img-format png
 
 # Pass extra server-specific JSON fields into the VLM payload
-python remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/completions \
+python tools/remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/completions \
   --vlm-model basalt-model \
   --vlm-extra-json '{"top_p":0.9}'
 ```
@@ -78,24 +78,24 @@ python remove_watermark_batch.py --vlm-url http://127.0.0.1:8080/v1/chat/complet
 
 ```bash
 # Default: open ./output and launch browser UI (S overwrites in place)
-python fix_missed_gui.py
+python tools/fix_missed_gui.py
 
 # Single image with locked stamp template
-python fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
+python tools/fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
 
 # Save as *_fixed.png without overwriting originals
-python fix_missed_gui.py ./input/photo.jpg --stamp ./stamps/example_stamp.png --save-copy
+python tools/fix_missed_gui.py ./input/photo.jpg --stamp ./stamps/example_stamp.png --save-copy
 
 # Fast OpenCV Telea mode / custom port / no auto-open
-python fix_missed_gui.py --cleanup telea --port 8765 --no-browser
+python tools/fix_missed_gui.py --cleanup telea --port 8765 --no-browser
 ```
 
 ## 5. `merge_stamps.py` (Multi-Image Stamp Fusion / 多图对齐融合提模板)
 
 ```bash
 # Fuse screenshots in raw_stamps/ into a transparent RGBA stamp
-python merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
+python tools/merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
 
 # Raise threshold if background speckles remain
-python merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core --thr 0.22
+python tools/merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core --thr 0.22
 ```

@@ -23,11 +23,15 @@ A lightweight toolkit for batch-removing **semi-transparent watermarks and digit
 watermark_remover/
 ├── batch_web.py                # Unified dual-tab web workbench (Batch + Fix Tool, shared LaMa)
 ├── start_batch_web.bat         # Windows one-click launcher
-├── remove_watermark_batch.py   # Batch CLI core (OpenCV + LaMa + optional VLM)
-├── auto_discover_stamps.py     # Cold-start VLM stamp discovery, clustering & RGBA extraction
-├── merge_stamps.py             # Multi-image aligned median fusion for transparent stamps
-├── fix_missed_gui.py           # Browser click-fix workbench v2.0 (standalone or mounted at /fix/)
-├── commands.md                 # Command cheat sheet
+├── tools/
+│   ├── remove_watermark_batch.py   # Batch CLI core (OpenCV + LaMa + optional VLM)
+│   ├── auto_discover_stamps.py     # Cold-start VLM stamp discovery, clustering & RGBA extraction
+│   ├── merge_stamps.py             # Multi-image aligned median fusion for transparent stamps
+│   └── fix_missed_gui.py           # Browser click-fix workbench v2.0 (standalone or /fix/)
+├── docs/
+│   └── commands.md             # Command cheat sheet
+├── README.md                   # English docs
+├── README_zh.md                # Chinese docs
 ├── requirements.txt            # Python dependencies
 ├── AGENTS.md                   # Repository guidelines
 ├── LICENSE                     # MIT
@@ -83,16 +87,16 @@ Open `http://127.0.0.1:8766/` to:
 - **VLM cold-start discovery (no manual cropping):**
 
 ```bash
-python auto_discover_stamps.py --sample 24
-python auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
-python auto_discover_stamps.py --auto-run
+python tools/auto_discover_stamps.py --sample 24
+python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
+python tools/auto_discover_stamps.py --auto-run
 ```
 
 - **From inside Fix Tool:** click **+ Crop Stamp**, drag an amber box over a new watermark, name it, and save it straight to `stamps/`.
 - **From multiple noisy screenshots (`merge_stamps.py`):**
 
 ```bash
-python merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
+python tools/merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
 ```
 
 > Keep only the full `new_wm.png` in `stamps/` (avoid leaving `*_core.png` alongside it). Raise `--thr` (default `0.18`, e.g. `0.22`) if faint background speckles remain.
@@ -101,10 +105,10 @@ python merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
 
 ```bash
 # Default run (resumes automatically, skips existing output files)
-python remove_watermark_batch.py
+python tools/remove_watermark_batch.py
 
 # Debug boxes + copy unmatched originals + VLM overlay-text detection & verification
-python remove_watermark_batch.py --debug --copy-unmatched \
+python tools/remove_watermark_batch.py --debug --copy-unmatched \
   --vlm-url http://127.0.0.1:8080/v1/chat/completions \
   --vlm-model basalt-model \
   --vlm-think-mode off \
@@ -135,9 +139,9 @@ Key flags:
 ### 4. Standalone Fix Tool
 
 ```bash
-python fix_missed_gui.py
-python fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
-python fix_missed_gui.py ./input/photo.jpg --save-copy --cleanup telea
+python tools/fix_missed_gui.py
+python tools/fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
+python tools/fix_missed_gui.py ./input/photo.jpg --save-copy --cleanup telea
 ```
 
 ## Resume Behavior & FAQ

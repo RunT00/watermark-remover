@@ -23,11 +23,15 @@
 watermark_remover/
 ├── batch_web.py                # 统一网页工作台（批量处理 + 手动补刀双 Tab，共享 LaMa）
 ├── start_batch_web.bat         # Windows 一键双击启动脚本
-├── remove_watermark_batch.py   # 批处理核心与 CLI（OpenCV + LaMa + 可选 VLM）
-├── auto_discover_stamps.py     # VLM 冷启动自动发现、聚类并提取透明模板
-├── merge_stamps.py             # 多图对齐融合提取透明 RGBA 模板
-├── fix_missed_gui.py           # 浏览器补刀工作台 v2.0（可独立运行或挂载于 /fix/）
-├── commands.md                 # 常用命令速查
+├── tools/
+│   ├── remove_watermark_batch.py   # 批处理核心与 CLI（OpenCV + LaMa + 可选 VLM）
+│   ├── auto_discover_stamps.py     # VLM 冷启动自动发现、聚类并提取透明模板
+│   ├── merge_stamps.py             # 多图对齐融合提取透明 RGBA 模板
+│   └── fix_missed_gui.py           # 浏览器补刀工作台 v2.0（可独立运行或挂载于 /fix/）
+├── docs/
+│   └── commands.md             # 常用命令速查
+├── README.md                   # 英文说明文档
+├── README_zh.md                # 中文说明文档
 ├── requirements.txt            # 依赖清单
 ├── AGENTS.md                   # 仓库协作规范
 ├── LICENSE                     # MIT
@@ -83,16 +87,16 @@ python batch_web.py
 - **VLM 零截图冷启动发现**：
 
 ```bash
-python auto_discover_stamps.py --sample 24
-python auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
-python auto_discover_stamps.py --auto-run
+python tools/auto_discover_stamps.py --sample 24
+python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
+python tools/auto_discover_stamps.py --auto-run
 ```
 
 - **补刀台现框现存**：在「手动补刀」Tab 点击 **「+ 框选存模板」**，拉琥珀色虚线框住新水印并输入名称，即可提取透明 PNG 存入 `stamps/` 并自动切换为当前盖章。
 - **杂乱背景多图融合 (`merge_stamps.py`)**：
 
 ```bash
-python merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
+python tools/merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
 ```
 
 > 建议只在 `stamps/` 放完整版 `new_wm.png`，不要同时放入 `*_core.png`。如果残余噪点较多，可适当调高 `--thr`（默认 `0.18`，如 `--thr 0.22`）。
@@ -101,10 +105,10 @@ python merge_stamps.py ./raw_stamps -o ./stamps/new_wm.png --save-core
 
 ```bash
 # 零参数运行（默认断点续跑，自动跳过 output/ 已完成文件）
-python remove_watermark_batch.py
+python tools/remove_watermark_batch.py
 
 # 开启调试图 + 未匹配原样复制 + VLM 检测所有叠加文字（关闭思考加速定位）+ 自动验收复修
-python remove_watermark_batch.py --debug --copy-unmatched \
+python tools/remove_watermark_batch.py --debug --copy-unmatched \
   --vlm-url http://127.0.0.1:8080/v1/chat/completions \
   --vlm-model basalt-model \
   --vlm-think-mode off \
@@ -135,9 +139,9 @@ python remove_watermark_batch.py --debug --copy-unmatched \
 ### 4. 独立启动浏览器补刀工作台
 
 ```bash
-python fix_missed_gui.py
-python fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
-python fix_missed_gui.py ./input/photo.jpg --save-copy --cleanup telea
+python tools/fix_missed_gui.py
+python tools/fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp.png
+python tools/fix_missed_gui.py ./input/photo.jpg --save-copy --cleanup telea
 ```
 
 快捷键：工具 `1` 盖章 / `2` 笔刷 / `3` 矩形 / `4` 抓手（盖章模式下右键拖拽可直接涂抹）；滚轮缩放（`Alt+滚轮` 缩放模板，`Shift+滚轮` 调笔刷）；按住 `\` 看原图；`M` 队列模式（`Space` 一次修补）；`Z`/`Y` 撤销/重做；`F` 自动匹配尺寸/角度；`S` 保存、`Enter` 保存并下一张。
