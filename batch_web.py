@@ -121,6 +121,10 @@ class BatchManager:
         self.fix_wb: Optional[fg.WorkbenchState] = None
         self.media_rev = 1
         self.config_path = self.base_dir / ".workbench_config.json"
+        self.ui_lang = str(self.load_prefs().get("_lang", "zh") or "zh")
+
+    def _tr(self, zh: str, en: str) -> str:
+        return en if self.ui_lang == "en" else zh
 
     def load_prefs(self) -> Dict[str, object]:
         if not self.config_path.is_file():
@@ -142,6 +146,8 @@ class BatchManager:
                 if isinstance(k, str) and (isinstance(v, (str, int, float, bool)) or v is None):
                     clean[k] = v
             self.config_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+            if clean.get("_lang") in ("zh", "en"):
+                self.ui_lang = str(clean["_lang"])
         return {"ok": True}
 
     def _build_fix_args(self) -> argparse.Namespace:
@@ -270,17 +276,18 @@ class BatchManager:
                     b64 = "data:image/png;base64," + base64.b64encode(_encode_png(rgba)).decode("ascii")
                     self._stamp_thumb_cache[ck] = (mtime, b64)
                 if st.core_bbox is not None:
-                    mode_tag = "Sparse Core"
+                    mode_key, mode_tag = "sparse_core", "Sparse Core"
                 elif st.fill_ratio >= 0.14:
-                    mode_tag = "Convex Hull"
+                    mode_key, mode_tag = "convex_hull", "Convex Hull"
                 else:
-                    mode_tag = "Standard"
+                    mode_key, mode_tag = "standard", "Standard"
                 items.append({
                     "file": p.name,
                     "name": st.name,
                     "w": int(st.mask.shape[1]),
                     "h": int(st.mask.shape[0]),
                     "fill": round(st.fill_ratio, 4),
+                    "mode_key": mode_key,
                     "mode_tag": mode_tag,
                     "desc": st.desc,
                     "thumb": self._stamp_thumb_cache[ck][1],
@@ -292,6 +299,7 @@ class BatchManager:
                     "w": 0,
                     "h": 0,
                     "fill": 0.0,
+                    "mode_key": "error",
                     "mode_tag": "Read Error",
                     "desc": str(e),
                     "thumb": "",
@@ -360,7 +368,7 @@ class BatchManager:
         out_p = sdir / fn
         out_p.write_bytes(raw)
         self._stamp_thumb_cache.pop(str(out_p.resolve()), None)
-        self._append_log(f"Uploaded template: {fn}")
+        self._append_log(self._tr(f"已上传模板: {fn}", f"Uploaded template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
     def delete_stamp(self, filename: str) -> Dict[str, object]:
@@ -371,7 +379,7 @@ class BatchManager:
             raise FileNotFoundError(f"Template not found: {fn}")
         p.unlink()
         self._stamp_thumb_cache.pop(str(p), None)
-        self._append_log(f"Deleted template: {fn}")
+        self._append_log(self._tr(f"已删除模板: {fn}", f"Deleted template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
     def probe_vlm(self, url: str, model: str, vlm_opts: Optional[Dict[str, object]] = None) -> Dict[str, object]:
@@ -461,7 +469,7 @@ class BatchManager:
         if not self.running and not self.discover_running:
             return {"ok": True, "running": False, "discover_running": False}
         self.stop_event.set()
-        self._append_log("Stop requested; finishing current image before stopping...")
+        self._append_log(self._tr("收到停止请求，将在当前图片处理完毕后停止...", "Stop requested; finishing current image before stopping..."))
         return {"ok": True, "running": self.running, "discover_running": self.discover_running}
 
     def start_discover(self, cfg: Dict[str, object]) -> Dict[str, object]:
@@ -649,9 +657,12 @@ class BatchManager:
                         try:
                             st = rwb.load_stamp_template(p)
                             stamps.append(st)
-                            self._append_log(f"[Stamp] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (fill={st.fill_ratio:.1%})")
+                            self._append_log(self._tr(
+                                f"[模板] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (占比={st.fill_ratio:.1%})",
+                                f"[Stamp] {st.name}: {st.desc} -> {st.mask.shape[1]}x{st.mask.shape[0]} (fill={st.fill_ratio:.1%})",
+                            ))
                         except Exception as e:
-                            self._append_log(f"[Skip stamp] {p.name}: {e}")
+                            self._append_log(self._tr(f"[跳过模板] {p.name}: {e}", f"[Skip stamp] {p.name}: {e}"))
 
             fallback_texts = rwb.parse_texts_arg(texts_raw)
             font_info = rwb.find_default_font()
@@ -682,13 +693,13 @@ class BatchManager:
             review_records: List[str] = []
 
             self._append_log(
-                f"Starting batch: {len(images)} images | stamps={len(stamps)} | {mode}/{cleanup}"
+                f"开始批处理：{len(images)} 张 | 模板 {len(stamps)} 个 | {mode}/{cleanup}" if self.ui_lang != "en" else f"Starting batch: {len(images)} images | stamps={len(stamps)} | {mode}/{cleanup}"
                 + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'})" if vlm_url else "")
             )
 
             for idx, img_path in enumerate(images, 1):
                 if self.stop_event.is_set():
-                    self._append_log("Batch stopped on user request.")
+                    self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
                     break
 
                 rel_path = img_path.relative_to(in_dir)
@@ -725,7 +736,7 @@ class BatchManager:
                     with self.lock:
                         self.skipped += 1
                         self.done += 1
-                    self._append_log(f"[{idx}/{len(images)}] [Skip] Unable to read {rel_key}")
+                    self._append_log(self._tr(f"[{idx}/{len(images)}] [跳过] 无法读取 {rel_key}", f"[{idx}/{len(images)}] [Skip] Unable to read {rel_key}"))
                     continue
 
                 t0 = time.perf_counter()
@@ -812,7 +823,10 @@ class BatchManager:
                                     "output_rel": out_rel,
                                     "debug_rel": dbg_rel if debug else "",
                                 })
-                            self._append_log(f"[{idx}/{len(images)}] [VLM] {rel_key} | {len(padded_boxes)} boxes{' [review]' if flagged else ''} ({dt:.1f}s)")
+                            self._append_log(self._tr(
+                                f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | {len(padded_boxes)} 框{' [待复核]' if flagged else ''} ({dt:.1f}s)",
+                                f"[{idx}/{len(images)}] [VLM] {rel_key} | {len(padded_boxes)} boxes{' [review]' if flagged else ''} ({dt:.1f}s)",
+                            ))
                             rwb._free_mem_if_needed(hp_cache, img.shape)
                             continue
 
@@ -841,7 +855,10 @@ class BatchManager:
                             "output_rel": copy_rel if copied else "",
                             "debug_rel": dbg_rel if (debug and dbg_path.exists()) else "",
                         })
-                    self._append_log(f"[{idx}/{len(images)}] [{'Unmatched-copied' if copied else 'Unmatched'}] {rel_key} | {diag}")
+                    self._append_log(self._tr(
+                        f"[{idx}/{len(images)}] [{'未匹配-已复制' if copied else '未匹配'}] {rel_key} | {diag}",
+                        f"[{idx}/{len(images)}] [{'Unmatched-copied' if copied else 'Unmatched'}] {rel_key} | {diag}",
+                    ))
                     continue
 
                 # OpenCV hit -> lattice & edge completion + inpaint
@@ -964,7 +981,10 @@ class BatchManager:
                         "output_rel": out_rel,
                         "debug_rel": dbg_rel if debug else "",
                     })
-                self._append_log(f"[{idx}/{len(images)}] [Done] {rel_key} | {lbl_str} | hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}){' [review]' if flagged else ''} ({dt:.1f}s)")
+                self._append_log(self._tr(
+                    f"[{idx}/{len(images)}] [完成] {rel_key} | {lbl_str} | 命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}){' [待复核]' if flagged else ''} ({dt:.1f}s)",
+                    f"[{idx}/{len(images)}] [Done] {rel_key} | {lbl_str} | hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}){' [review]' if flagged else ''} ({dt:.1f}s)",
+                ))
                 rwb._free_mem_if_needed(hp_cache, img.shape)
 
             # Write summary lists
@@ -981,12 +1001,12 @@ class BatchManager:
             elif review_log.exists():
                 review_log.unlink()
 
-            self._append_log(
-                f"=== Batch Finished === done={self.done}/{self.total} | success={self.success} | skipped={self.skipped} | "
-                f"vlm_fallback={self.vlm_fallback} | unmatched={self.unmatched} | review={self.review}"
-            )
+            self._append_log(self._tr(
+                f"=== 批处理结束 === 完成 {self.done}/{self.total} | 成功 {self.success} | 跳过 {self.skipped} | VLM兜底 {self.vlm_fallback} | 未匹配 {self.unmatched} | 待复核 {self.review}",
+                f"=== Batch Finished === done={self.done}/{self.total} | success={self.success} | skipped={self.skipped} | vlm_fallback={self.vlm_fallback} | unmatched={self.unmatched} | review={self.review}",
+            ))
         except Exception as e:
-            self._append_log(f"[Fatal Error] {e}")
+            self._append_log(self._tr(f"[致命错误] {e}", f"[Fatal Error] {e}"))
         finally:
             with self.lock:
                 self.running = False
@@ -1479,6 +1499,8 @@ const I18N = {
     log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
     cmp_orig: "原图", cmp_out: "成品", pending_unit: "张待处理", skip_lbl: "跳过",
     no_dbg: "此图片没有调试框图（未开启 --debug 或跳过）",
+    mode_sparse_core: "稀疏核心", mode_convex_hull: "实心凸包", mode_standard: "常规", mode_error: "读取失败",
+    lbl_badge_skip: "跳过", lbl_badge_um: "未匹配",
   },
   en: {
     nav_batch: "Batch", nav_fix: "Fix Tool",
@@ -1514,6 +1536,8 @@ const I18N = {
     log_ready: "Ready. Adjust settings on the left and click Start Batch.",
     cmp_orig: "Original", cmp_out: "Output", pending_unit: "images", skip_lbl: "Skipped",
     no_dbg: "No debug image for this item (--debug disabled or skipped)",
+    mode_sparse_core: "Sparse Core", mode_convex_hull: "Convex Hull", mode_standard: "Standard", mode_error: "Read Error",
+    lbl_badge_skip: "Skip", lbl_badge_um: "Unmatched",
   },
 };
 
@@ -1530,6 +1554,7 @@ let lastDiscoverSeq = 0;
 let lastStampsSeq = 0;
 let mediaRev = 1;
 let fixLoaded = false;
+let lastStamps = [];
 let lastStatus = null;
 let pollTimer = null;
 
@@ -1543,6 +1568,7 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   if (lastStatus) applyStatus(lastStatus);
   else $("logBox").textContent = t("log_ready");
+  renderStamps(lastStamps);
   renderGallery();
   if (fixLoaded) {
     try { $("fixFrame").contentWindow.postMessage({ type: "fix_set_lang", lang }, "*"); } catch {}
@@ -1687,15 +1713,37 @@ async function doRefresh(openRel = "") {
   }
 }
 
+function localizeBadge(item) {
+  if (item.status === "skipped") return t("lbl_badge_skip");
+  if (item.status === "unmatched") return t("lbl_badge_um");
+  return item.label;
+}
+function localizeInfo(info) {
+  const s = String(info || "");
+  if (lang === "en") return s;
+  return s
+    .replace(/exists in output\//g, "output 中已存在")
+    .replace(/(\d+)\s+boxes\b/g, "$1 框")
+    .replace(/\bhits\s+(\d+)/g, "命中 $1")
+    .replace(/grid\+/g, "晶格+")
+    .replace(/edge\+/g, "边缘+")
+    .replace(/·\s*copied\b/g, "· 已原样复制")
+    .replace(/·\s*review\b/g, "· 待复核")
+    .replace(/\bno candidate\b/g, "无可用候选")
+    .replace(/\bbest=/g, "最高分=");
+}
+
 function renderStamps(stamps) {
-  $("stCount").textContent = stamps.length;
+  lastStamps = Array.isArray(stamps) ? stamps : [];
+  $("stCount").textContent = lastStamps.length;
   const g = $("stampsGrid");
   g.innerHTML = "";
-  if (!stamps.length) {
+  if (!lastStamps.length) {
     g.innerHTML = `<div class="empty-mini">${t("stamps_empty")}</div>`;
     return;
   }
-  for (const st of stamps) {
+  for (const st of lastStamps) {
+    const modeTxt = st.mode_key ? t("mode_" + st.mode_key) : st.mode_tag;
     const d = document.createElement("div");
     d.className = "st-item";
     d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%`;
@@ -1703,7 +1751,7 @@ function renderStamps(stamps) {
       <button class="st-del" title="Delete">×</button>
       ${st.thumb ? `<img src="${st.thumb}" />` : '<div style="height:50px"></div>'}
       <div class="st-name">${st.name}</div>
-      <div class="st-sub">${st.mode_tag} · ${(st.fill*100).toFixed(1)}%</div>`;
+      <div class="st-sub">${modeTxt} · ${(st.fill*100).toFixed(1)}%</div>`;
     d.querySelector(".st-del").onclick = async (e) => {
       e.stopPropagation();
       const msg = lang === "en" ? `Delete template ${st.file}?` : `确定删除模板 ${st.file}？`;
@@ -1747,14 +1795,16 @@ function renderGallery() {
     const thumbSrc = item.output_rel ? mediaUrl("output", item.output_rel, true) : mediaUrl("input", item.input_rel, true);
     const card = document.createElement("div");
     card.className = "res-card";
+    const badgeTxt = localizeBadge(item);
+    const infoTxt = localizeInfo(item.info);
     card.innerHTML = `
       <div class="res-thumb">
         <img loading="lazy" src="${thumbSrc}" />
-        <span class="res-badge ${item.status}">${item.label}</span>
+        <span class="res-badge ${item.status}">${badgeTxt}</span>
       </div>
       <div class="res-meta">
         <div class="res-name" title="${item.name}">${item.name}</div>
-        <div class="res-info" title="${item.info}">${item.info}</div>
+        <div class="res-info" title="${infoTxt}">${infoTxt}</div>
       </div>`;
     card.onclick = () => openModal(i);
     grid.appendChild(card);
@@ -1794,7 +1844,7 @@ function renderModal() {
   const item = filteredResults[modalIdx];
   if (!item) return;
   $("mTitle").textContent = `[${modalIdx + 1}/${filteredResults.length}] ${item.name}`;
-  $("mInfo").textContent = `${item.label} · ${item.info}`;
+  $("mInfo").textContent = `${localizeBadge(item)} · ${localizeInfo(item.info)}`;
   document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === modalView));
   $("mPrev").disabled = modalIdx <= 0;
   $("mNext").disabled = modalIdx >= filteredResults.length - 1;
