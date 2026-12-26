@@ -1115,12 +1115,11 @@ def refine_and_unblend_patch(
     return True, restored, stroke_mask, best_a
 
 
-def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_box: List[object]) -> np.ndarray:
+def _inpaint_single_bbox(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_box: List[object]) -> np.ndarray:
     if int(np.count_nonzero(mask_u8)) == 0 or method == "none":
         return img_bgr
     H, W = img_bgr.shape[:2]
 
-    # For localized marks on huge photos, run LaMa on a 1:1 local crop (much faster and sharper)
     ys, xs = np.where(mask_u8 > 0)
     x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
     context_pad, min_crop, edge_pad = 192, 512, 32
@@ -1138,7 +1137,6 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
         cy1 = max(0, min(H - th, cy1 - (th - ch) // 2))
         cy2 = cy1 + th
 
-    # Use full-image coordinates when the crop covers nearly the entire image
     crop_img = img_bgr[cy1:cy2, cx1:cx2]
     crop_mask = mask_u8[cy1:cy2, cx1:cx2]
     crop_h, crop_w = crop_img.shape[:2]
@@ -1184,6 +1182,60 @@ def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_b
     m_bool = crop_mask > 0
     sub_out[m_bool] = repaired_crop[m_bool]
     return out
+
+
+def inpaint_region(img_bgr: np.ndarray, mask_u8: np.ndarray, method: str, lama_box: List[object]) -> np.ndarray:
+    """Split far-apart mask clusters into independent local crops to avoid running LaMa on a giant 4K union box."""
+    if int(np.count_nonzero(mask_u8)) == 0 or method == "none":
+        return img_bgr
+    H, W = img_bgr.shape[:2]
+    # Fast cluster check on 8x downsampled mask (INTER_AREA keeps thin 1px strokes)
+    if max(H, W) >= 1000:
+        sh, sw = max(1, H // 8), max(1, W // 8)
+        small_src = (mask_u8 > 0).astype(np.uint8) * 255
+        small = (cv2.resize(small_src, (sw, sh), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (37, 37))  # ~148px merge radius in full image
+        dil = cv2.dilate(small, k, iterations=1)
+        n_lbl, _, stats, _ = cv2.connectedComponentsWithStats(dil, connectivity=8)
+        if n_lbl > 2:
+            ys, xs = np.where(mask_u8 > 0)
+            union_area = (int(xs.max()) - int(xs.min()) + 1) * (int(ys.max()) - int(ys.min()) + 1)
+            est_sum = 0
+            boxes: List[Tuple[int, int, int, int]] = []
+            for i in range(1, n_lbl):
+                bx = int(stats[i, cv2.CC_STAT_LEFT]) * 8
+                by = int(stats[i, cv2.CC_STAT_TOP]) * 8
+                bw = int(stats[i, cv2.CC_STAT_WIDTH]) * 8
+                bh = int(stats[i, cv2.CC_STAT_HEIGHT]) * 8
+                if bw <= 0 or bh <= 0:
+                    continue
+                x1, y1 = max(0, bx), max(0, by)
+                x2, y2 = min(W, bx + bw + 8), min(H, by + bh + 8)
+                sub_m = mask_u8[y1:y2, x1:x2]
+                if not np.any(sub_m > 0):
+                    continue
+                sy, sx = np.where(sub_m > 0)
+                tx1, ty1 = x1 + int(sx.min()), y1 + int(sy.min())
+                tx2, ty2 = x1 + int(sx.max()) + 1, y1 + int(sy.max()) + 1
+                cw = min(W, max(512, (tx2 - tx1) + 384))
+                ch = min(H, max(512, (ty2 - ty1) + 384))
+                est_sum += cw * ch
+                boxes.append((tx1, ty1, tx2, ty2))
+            if len(boxes) >= 2 and union_area > 900 * 900 and est_sum < union_area * 0.65:
+                out = img_bgr
+                rem = mask_u8.copy()
+                for tx1, ty1, tx2, ty2 in boxes:
+                    sub = rem[ty1:ty2, tx1:tx2]
+                    if not np.any(sub > 0):
+                        continue
+                    cm = np.zeros_like(mask_u8)
+                    cm[ty1:ty2, tx1:tx2] = sub
+                    rem[ty1:ty2, tx1:tx2] = 0
+                    out = _inpaint_single_bbox(out, cm, method, lama_box)
+                if np.any(rem > 0):
+                    out = _inpaint_single_bbox(out, rem, method, lama_box)
+                return out
+    return _inpaint_single_bbox(img_bgr, mask_u8, method, lama_box)
 
 
 # ---------------------------------------------------------------------------
