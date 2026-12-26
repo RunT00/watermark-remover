@@ -44,8 +44,8 @@ python tools/remove_watermark_batch.py -t "SampleA,SampleB" --angle 25 --angle-r
 # Force reprocessing and overwrite existing outputs
 python tools/remove_watermark_batch.py --overwrite
 
-# Explicitly place LaMa on GPU VRAM (or cpu to save VRAM for a local VLM)
-python tools/remove_watermark_batch.py --lama-device cuda
+# Explicitly place LaMa on a specific GPU VRAM (e.g. cuda:0, cuda:1) or cpu
+python tools/remove_watermark_batch.py --lama-device cuda:0
 
 # Copy unmatched originals verbatim into output/
 python tools/remove_watermark_batch.py --copy-unmatched

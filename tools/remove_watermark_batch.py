@@ -1122,6 +1122,7 @@ def detect_lama_devices() -> Dict[str, object]:
         "cuda": False,
         "cuda_name": "",
         "vram_gb": 0.0,
+        "cuda_devices": [],
         "mps": False,
         "default": "cpu",
     }
@@ -1129,11 +1130,22 @@ def detect_lama_devices() -> Dict[str, object]:
         import torch
         info["torch"] = True
         if torch.cuda.is_available():
-            info["cuda"] = True
-            info["cuda_name"] = str(torch.cuda.get_device_name(0))
-            props = torch.cuda.get_device_properties(0)
-            info["vram_gb"] = round(props.total_memory / (1024 ** 3), 1)
-            info["default"] = "cuda"
+            count = int(torch.cuda.device_count())
+            devs = []
+            for idx in range(count):
+                props = torch.cuda.get_device_properties(idx)
+                devs.append({
+                    "index": idx,
+                    "device": f"cuda:{idx}",
+                    "name": str(torch.cuda.get_device_name(idx)),
+                    "vram_gb": round(props.total_memory / (1024 ** 3), 1),
+                })
+            if devs:
+                info["cuda"] = True
+                info["cuda_devices"] = devs
+                info["cuda_name"] = devs[0]["name"]
+                info["vram_gb"] = devs[0]["vram_gb"]
+                info["default"] = "cuda:0"
         elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
             info["mps"] = True
             info["default"] = "mps"
@@ -1207,7 +1219,14 @@ def ensure_lama_loaded(lama_box: List[object], device_pref: str = "auto") -> obj
         del cur
         gc.collect()
         if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            if old_dev.startswith("cuda:"):
+                try:
+                    with torch.cuda.device(int(old_dev.split(":", 1)[1])):
+                        torch.cuda.empty_cache()
+                except Exception:
+                    torch.cuda.empty_cache()
+            else:
+                torch.cuda.empty_cache()
         print(f"[Inpaint] Switching SimpleLama device: {old_dev} -> {target}")
     from simple_lama_inpainting import SimpleLama
     inst = SimpleLama(device=torch.device(target))

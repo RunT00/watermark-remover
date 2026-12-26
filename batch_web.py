@@ -1364,7 +1364,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
           </label>
           <select id="cfgLamaDevice">
             <option value="auto" data-i18n="opt_dev_auto">auto (自动优先显卡)</option>
-            <option value="cuda" data-i18n="opt_dev_cuda">cuda (加载到显存 GPU)</option>
+            <option value="cuda:0" data-i18n="opt_dev_cuda">cuda:0 (加载到显存 GPU)</option>
             <option value="cpu" data-i18n="opt_dev_cpu">cpu (仅内存 / CPU)</option>
           </select>
         </div>
@@ -1602,6 +1602,7 @@ let fixLoaded = false;
 let lastStamps = [];
 let lastStatus = null;
 let lastRuntime = null;
+let lastDevSig = "";
 let pollTimer = null;
 
 function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
@@ -1614,7 +1615,7 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   if (lastStatus) applyStatus(lastStatus);
   else $("logBox").textContent = t("log_ready");
-  if (lastRuntime) renderRuntime(lastRuntime);
+  if (lastRuntime) renderRuntime(lastRuntime, true);
   renderStamps(lastStamps);
   renderGallery();
   if (fixLoaded) {
@@ -2003,15 +2004,59 @@ function renderModal() {
   }
 }
 
-function renderRuntime(rt) {
+function populateDeviceOptions(rt, force = false) {
+  const sel = $("cfgLamaDevice");
+  if (!sel || !rt) return;
+  const gpus = Array.isArray(rt.cuda_devices) ? rt.cuda_devices : [];
+  const sig = JSON.stringify([lang, gpus.map((g) => `${g.device}:${g.name}:${g.vram_gb}`), !!rt.mps]);
+  if (!force && sig === lastDevSig) return;
+  lastDevSig = sig;
+  let cur = sel.value || rt.selected || "auto";
+  if (cur === "cuda") cur = "cuda:0";
+  sel.innerHTML = "";
+  const addOpt = (val, txt) => {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = txt;
+    sel.appendChild(o);
+  };
+  addOpt("auto", t("opt_dev_auto"));
+  for (const g of gpus) {
+    addOpt(g.device, `${g.device} (${g.name} · ${g.vram_gb}GB)`);
+  }
+  if (rt.mps) addOpt("mps", "mps (Apple Metal)");
+  addOpt("cpu", t("opt_dev_cpu"));
+  if ([...sel.options].some((o) => o.value === cur)) {
+    sel.value = cur;
+  } else if (cur && cur.startsWith("cuda:")) {
+    addOpt(cur, `${cur} (${lang === "en" ? "unavailable" : "当前不可用"})`);
+    sel.value = cur;
+  } else {
+    sel.value = "auto";
+  }
+}
+
+function renderRuntime(rt, forceOpts = false) {
   if (rt) lastRuntime = rt;
   const el = $("lamaDevHint");
   if (!el || !lastRuntime) return;
   const r = lastRuntime;
+  populateDeviceOptions(r, forceOpts);
+  const gpus = Array.isArray(r.cuda_devices) ? r.cuda_devices : [];
+  const loadedDev = r.lama_loaded && r.lama_device ? (r.lama_device === "cuda" ? "cuda:0" : r.lama_device) : "";
+  const targetSel = ($("cfgLamaDevice") && $("cfgLamaDevice").value) || r.selected || "auto";
+  const matchDev = loadedDev || (targetSel === "cuda" ? "cuda:0" : (targetSel === "auto" ? (r.default || "cpu") : targetSel));
+  const gpuObj = gpus.find((g) => g.device === matchDev) || gpus[0];
   const parts = [];
-  if (r.cuda) parts.push(`${r.cuda_name || "CUDA"} (${r.vram_gb || "?"}GB)`);
-  else if (r.mps) parts.push("Apple MPS");
-  else parts.push("CPU");
+  if (gpus.length > 1) {
+    parts.push(lang === "en" ? `${gpus.length} GPUs` : `检测到 ${gpus.length} 张显卡`);
+  } else if (gpuObj) {
+    parts.push(`${gpuObj.name} (${gpuObj.vram_gb}GB)`);
+  } else if (r.mps) {
+    parts.push("Apple MPS");
+  } else {
+    parts.push("CPU");
+  }
   if (r.lama_loaded && r.lama_device) {
     parts.push((lang === "en" ? "loaded: " : "已加载: ") + r.lama_device);
   } else {
@@ -2301,7 +2346,11 @@ window.addEventListener("message", (e) => {
   renderStamps(d.stamps);
   lastDiscoverSeq = d.status.discover_done_seq || 0;
   lastStampsSeq = d.status.stamps_updated_seq || 0;
-  if (d.runtime) renderRuntime(d.runtime);
+  if (d.runtime) renderRuntime(d.runtime, true);
+  if (d.prefs && d.prefs.cfgLamaDevice) {
+    const pv = d.prefs.cfgLamaDevice === "cuda" ? "cuda:0" : d.prefs.cfgLamaDevice;
+    if ([...$("cfgLamaDevice").options].some((o) => o.value === pv)) $("cfgLamaDevice").value = pv;
+  }
   applyStatus(d.status);
   if (d.status.running || d.status.discover_running) pollTimer = setInterval(poll, 700);
 })();

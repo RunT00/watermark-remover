@@ -126,7 +126,7 @@ python tools/remove_watermark_batch.py --debug --copy-unmatched \
 | `-t "文案A,文案B"` | 暂无截图模板时使用系统字体渲染兜底 |
 | `--mode inpaint \| auto` | `inpaint`（默认，搭 LaMa 最稳）或 `auto`（先逆混合） |
 | `--cleanup lama \| telea \| none` | 选择修补后端 |
-| `--lama-device auto\|cuda\|cpu` | 本地 LaMa 计算设备（`auto` 自动优先显卡显存，也可在网页端设置并持久化到 `.workbench_config.json`） |
+| `--lama-device auto\|cuda:0\|cuda:1\|cpu` | 本地 LaMa 计算设备（`auto` 自动优先显卡显存；网页端自动枚举每张显卡如 `cuda:0`、`cuda:1`，并持久化到 `.workbench_config.json`） |
 | `--vlm-url` / `--vlm-model` | OpenAI 兼容 VLM 接口地址与模型名 |
 | `--vlm-think-mode auto\|off\|on` | 控制 `chat_template_kwargs.enable_thinking` |
 | `--vlm-think-budget -1\|0\|N` | 控制 `reasoning_budget`（`-1` 不传，`0` 关闭思考，`>0` 上限 token） |

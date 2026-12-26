@@ -501,7 +501,14 @@ def _ensure_lama_loaded(lama_box: List[object], device_pref: str = "auto") -> ob
         del cur
         gc.collect()
         if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            if old_dev.startswith("cuda:"):
+                try:
+                    with torch.cuda.device(int(old_dev.split(":", 1)[1])):
+                        torch.cuda.empty_cache()
+                except Exception:
+                    torch.cuda.empty_cache()
+            else:
+                torch.cuda.empty_cache()
         print(f"[Inpaint] Switching SimpleLama device: {old_dev} -> {target}")
     from simple_lama_inpainting import SimpleLama
     inst = SimpleLama(device=torch.device(target))
