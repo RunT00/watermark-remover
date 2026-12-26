@@ -754,8 +754,12 @@ class BatchManager:
             )
 
             if not in_dir.exists():
-                self._append_log(f"[Error] Input directory not found: {in_dir}")
+                self._append_log(self._tr(f"[错误] 找不到输入目录: {in_dir}", f"[Error] Input directory not found: {in_dir}"))
                 return
+
+            with self.lock:
+                self.current_file = self._tr("正在加载水印模板...", "Loading templates...")
+            self._append_log(self._tr("[准备] 正在加载水印模板...", "[Setup] Loading watermark templates..."))
 
             stamps: List[rwb.StampTemplate] = []
             if st_dir.is_dir():
@@ -774,15 +778,21 @@ class BatchManager:
             fallback_texts = rwb.parse_texts_arg(texts_raw)
             font_info = rwb.find_default_font()
             if not stamps and not fallback_texts:
-                self._append_log(f"[Error] No templates found in {st_dir} and no text fallback set.")
+                self._append_log(self._tr(
+                    f"[错误] {st_dir} 中未找到模板，且未填写文字兜底。",
+                    f"[Error] No templates found in {st_dir} and no text fallback set.",
+                ))
                 return
 
+            with self.lock:
+                self.current_file = self._tr("正在扫描 input 目录...", "Scanning input directory...")
+            self._append_log(self._tr("[准备] 正在扫描 input 目录...", "[Setup] Scanning input directory..."))
             exclude_dirs = [st_dir, dbg_dir]
             if out_dir.resolve() != in_dir.resolve():
                 exclude_dirs.append(out_dir)
             images = rwb.collect_images(in_dir, exclude_dirs)
             if not images:
-                self._append_log(f"[Info] No images found in {in_dir}.")
+                self._append_log(self._tr(f"[提示] {in_dir} 中未找到图片。", f"[Info] No images found in {in_dir}."))
                 return
 
             with self.lock:
@@ -799,13 +809,61 @@ class BatchManager:
             unmatched_records: List[Tuple[str, str]] = []
             review_records: List[str] = []
 
-            dev_tag = f" ({rwb.resolve_lama_device(lama_device)})" if cleanup == "lama" else ""
+            # Count pending images quickly so we only pre-load LaMa when work remains
+            pending_count = len(images)
+            if not overwrite:
+                pending_count = 0
+                for _p in images:
+                    _rp = _p.relative_to(in_dir)
+                    _stem = f"{_rp.stem}_clean.png" if same_dir_mode else f"{_rp.stem}.png"
+                    _op = out_dir / _rp.parent / _stem
+                    _cp = out_dir / _rp
+                    if not (_op.exists() or (copy_unmatched and not same_dir_mode and _cp.exists())):
+                        pending_count += 1
+
+            dev_tag = ""
+            if cleanup == "lama":
+                resolved_dev = rwb.resolve_lama_device(lama_device)
+                dev_tag = f" ({resolved_dev})"
+                if pending_count > 0:
+                    cur_lama = lama_box[0]
+                    need_load = cur_lama is None or not rwb._same_torch_device(getattr(cur_lama, "device", ""), resolved_dev)
+                    if need_load:
+                        with self.lock:
+                            self.current_file = self._tr(
+                                f"正在加载 LaMa 到 {resolved_dev}...",
+                                f"Loading LaMa on {resolved_dev}...",
+                            )
+                        self._append_log(self._tr(
+                            f"[模型] 正在加载 SimpleLama 到 {resolved_dev}（首次加载可能需要 5–15 秒）...",
+                            f"[Model] Loading SimpleLama on {resolved_dev} (first load may take 5-15s)...",
+                        ))
+                        t_lm = time.perf_counter()
+                        try:
+                            inst = rwb.ensure_lama_loaded(lama_box, lama_device)
+                            loaded_dev = str(getattr(inst, "device", resolved_dev))
+                            self._append_log(self._tr(
+                                f"[模型] SimpleLama 已就绪 ({loaded_dev}, {time.perf_counter() - t_lm:.1f}s)",
+                                f"[Model] SimpleLama ready ({loaded_dev}, {time.perf_counter() - t_lm:.1f}s)",
+                            ))
+                        except Exception as e:
+                            self._append_log(self._tr(
+                                f"[提示] LaMa 不可用 ({e})，将自动回退 Telea。",
+                                f"[Info] LaMa unavailable ({e}); falling back to Telea.",
+                            ))
+                    else:
+                        self._append_log(self._tr(
+                            f"[模型] 复用已常驻的 SimpleLama ({getattr(cur_lama, 'device', resolved_dev)})",
+                            f"[Model] Reusing resident SimpleLama ({getattr(cur_lama, 'device', resolved_dev)})",
+                        ))
+
             self._append_log(
-                (f"开始批处理：{len(images)} 张 | 模板 {len(stamps)} 个 | {mode}/{cleanup}{dev_tag}"
+                (f"开始批处理：共 {len(images)} 张（待处理 {pending_count} 张）| 模板 {len(stamps)} 个 | {mode}/{cleanup}{dev_tag}"
                  if self.ui_lang != "en"
-                 else f"Starting batch: {len(images)} images | stamps={len(stamps)} | {mode}/{cleanup}{dev_tag}")
+                 else f"Starting batch: {len(images)} images ({pending_count} pending) | stamps={len(stamps)} | {mode}/{cleanup}{dev_tag}")
                 + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'})" if vlm_url else "")
             )
+            resume_logged = False
 
             for idx, img_path in enumerate(images, 1):
                 if self.stop_event.is_set():
@@ -841,6 +899,13 @@ class BatchManager:
                         })
                     continue
 
+                if not resume_logged and self.skipped > 0:
+                    resume_logged = True
+                    self._append_log(self._tr(
+                        f"[断点续跑] 已跳过 {self.skipped} 张已有成品，从 [{idx}/{len(images)}] {rel_key} 开始处理...",
+                        f"[Resume] Skipped {self.skipped} existing files; starting at [{idx}/{len(images)}] {rel_key}...",
+                    ))
+
                 img = rwb.imread_unicode(img_path)
                 if img is None:
                     with self.lock:
@@ -854,6 +919,8 @@ class BatchManager:
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
                 hp_cache: Dict[float, np.ndarray] = {}
 
+                with self.lock:
+                    self.current_file = self._tr(f"{rel_key} · 匹配模板中...", f"{rel_key} · matching stamps...")
                 selected, best_overall = rwb.select_candidates_for_image(
                     gray, stamps, fallback_texts, font_info, args, hp_cache
                 )
@@ -868,6 +935,8 @@ class BatchManager:
                         diag = f"best={best_overall.label} NCC={b_sc:.3f} s={b_val:.2f} da={b_ang:+.1f}°"
 
                     if vlm_url:
+                        with self.lock:
+                            self.current_file = self._tr(f"{rel_key} · VLM 检测中...", f"{rel_key} · VLM detecting...")
                         cand_box = (b_loc[0], b_loc[1], b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]) if (b_sc > 0.18 and b_wh[0] > 0) else None
                         vlm_items = rwb.vlm_detect_watermarks_labeled(
                             img, vlm_url, vlm_model, max_side=vlm_max_side,
@@ -895,9 +964,13 @@ class BatchManager:
                                     cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
                                     cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
                                                 cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
+                            with self.lock:
+                                self.current_file = self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})...")
                             out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, lama_box, lama_device=lama_device)
                             flagged = False
                             if vlm_verify:
+                                with self.lock:
+                                    self.current_file = self._tr(f"{rel_key} · VLM 验收中...", f"{rel_key} · VLM verifying...")
                                 for pb in padded_boxes:
                                     is_clean, res_boxes = rwb.vlm_verify_patch(out_u8, pb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
                                     if not is_clean:
@@ -1051,10 +1124,14 @@ class BatchManager:
 
                 out_u8 = np.clip(out, 0, 255).astype(np.uint8)
                 if int(np.count_nonzero(repair_mask)) > 0:
+                    with self.lock:
+                        self.current_file = self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})...")
                     out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, lama_box, lama_device=lama_device)
 
                 flagged = False
                 if vlm_url and vlm_verify and all_hits:
+                    with self.lock:
+                        self.current_file = self._tr(f"{rel_key} · VLM 验收中...", f"{rel_key} · VLM verifying...")
                     for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]:
                         hb = (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
                         is_clean, res_boxes = rwb.vlm_verify_patch(out_u8, hb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
@@ -1620,6 +1697,7 @@ const I18N = {
     state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
     prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
     log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
+    log_starting: "正在启动批处理任务...", prog_init: "正在初始化...",
     cmp_orig: "原图", cmp_out: "成品", pending_unit: "张待处理", skip_lbl: "跳过",
     no_dbg: "此图片没有调试框图（未开启 --debug 或跳过）",
     mode_sparse_core: "稀疏核心", mode_convex_hull: "实心凸包", mode_standard: "常规", mode_error: "读取失败",
@@ -1658,6 +1736,7 @@ const I18N = {
     state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
     prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
     log_ready: "Ready. Adjust settings on the left and click Start Batch.",
+    log_starting: "Starting batch job...", prog_init: "Initializing...",
     cmp_orig: "Original", cmp_out: "Output", pending_unit: "images", skip_lbl: "Skipped",
     no_dbg: "No debug image for this item (--debug disabled or skipped)",
     mode_sparse_core: "Sparse Core", mode_convex_hull: "Convex Hull", mode_standard: "Standard", mode_error: "Read Error",
@@ -2376,6 +2455,8 @@ $("btnStart").onclick = async () => {
   };
   savePrefs();
   lastLogCount = 0; lastResCount = 0; allResults = []; renderGallery();
+  $("logBox").textContent = t("log_starting");
+  $("progFile").textContent = t("prog_init");
   const r = await apiPost("/api/start", cfg);
   if (!r.ok) return toast(r.error || "Failed to start");
   toast(lang === "en" ? "Batch started" : "批处理已启动");
