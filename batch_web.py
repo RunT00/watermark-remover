@@ -1170,9 +1170,11 @@ BATCH_HTML = r"""<!DOCTYPE html>
     display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   }
   .gal-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
-  .tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 11px; font-size: 11.5px; cursor: pointer; transition: .12s; }
+  .tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; transition: .12s; display: inline-flex; align-items: center; gap: 5px; }
   .tab:hover { color: var(--text); border-color: var(--border-hi); }
   .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .tab-cnt { font-size: 10.5px; opacity: .78; font-variant-numeric: tabular-nums; }
+  .tab.active .tab-cnt { opacity: .92; }
   .gal-grid { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); grid-auto-rows: max-content; gap: 10px; align-content: start; align-items: start; }
   .gal-empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 48px 16px; font-size: 12.5px; }
   .res-card {
@@ -1380,11 +1382,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <div class="workspace">
         <div class="gallery-card">
           <div class="gal-head">
-            <button class="tab active" data-tab="all" data-i18n="tab_all">全部</button>
-            <button class="tab" data-tab="ok" data-i18n="tab_ok">成功</button>
-            <button class="tab" data-tab="vlm" data-i18n="tab_vlm">VLM</button>
-            <button class="tab" data-tab="unmatched" data-i18n="tab_um">未匹配</button>
-            <button class="tab" data-tab="review" data-i18n="tab_rv">待复核</button>
+            <button class="tab active" data-tab="all"><span data-i18n="tab_all">全部</span> <span class="tab-cnt" id="cntAll">0</span></button>
+            <button class="tab" data-tab="ok"><span data-i18n="tab_ok">模板命中</span> <span class="tab-cnt" id="cntOk">0</span></button>
+            <button class="tab" data-tab="vlm"><span data-i18n="tab_vlm">VLM</span> <span class="tab-cnt" id="cntVlm">0</span></button>
+            <button class="tab" data-tab="unmatched"><span data-i18n="tab_um">未匹配</span> <span class="tab-cnt" id="cntUm">0</span></button>
+            <button class="tab" data-tab="review"><span data-i18n="tab_rv">待复核</span> <span class="tab-cnt" id="cntRv">0</span></button>
+            <button class="tab" data-tab="skipped"><span data-i18n="tab_skip">跳过</span> <span class="tab-cnt" id="cntSkip">0</span></button>
             <div class="spacer"></div>
             <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip">点击卡片对比原图 / 成品 / 调试框</span>
           </div>
@@ -1447,7 +1450,7 @@ const I18N = {
     lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
     lbl_max_side: "整图最长边 (0=原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式", lbl_extra_json: "附加 JSON 参数（可选）",
     stat_done: "总计 / 已完成", stat_ok: "成功修复", stat_vlm: "VLM 兜底", stat_um: "未匹配", stat_rv: "待复核", stat_time: "耗时 / 剩余",
-    tab_all: "全部", tab_ok: "成功", tab_vlm: "VLM", tab_um: "未匹配", tab_rv: "待复核",
+    tab_all: "全部", tab_ok: "模板命中", tab_vlm: "VLM", tab_um: "未匹配", tab_rv: "待复核", tab_skip: "跳过",
     gal_tip: "点击卡片对比原图 / 成品 / 调试框",
     gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
     stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
@@ -1482,7 +1485,7 @@ const I18N = {
     lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
     lbl_max_side: "Max side (0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding", lbl_extra_json: "Extra JSON payload (optional)",
     stat_done: "Total / Done", stat_ok: "Repaired", stat_vlm: "VLM Fallback", stat_um: "Unmatched", stat_rv: "Needs Review", stat_time: "Elapsed / ETA",
-    tab_all: "All", tab_ok: "Success", tab_vlm: "VLM", tab_um: "Unmatched", tab_rv: "Review",
+    tab_all: "All", tab_ok: "Template", tab_vlm: "VLM", tab_um: "Unmatched", tab_rv: "Review", tab_skip: "Skipped",
     gal_tip: "Click any card to compare before / after / debug",
     gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
     stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
@@ -1696,11 +1699,24 @@ function renderStamps(stamps) {
 
 function getFiltered() {
   if (tab === "all") return allResults;
-  if (tab === "ok") return allResults.filter((x) => x.status === "ok" || x.status === "vlm");
   return allResults.filter((x) => x.status === tab);
 }
 
+function updateTabCounts() {
+  const c = { all: allResults.length, ok: 0, vlm: 0, unmatched: 0, review: 0, skipped: 0 };
+  for (const x of allResults) {
+    if (x.status in c) c[x.status] += 1;
+  }
+  $("cntAll").textContent = c.all;
+  $("cntOk").textContent = c.ok;
+  $("cntVlm").textContent = c.vlm;
+  $("cntUm").textContent = c.unmatched;
+  $("cntRv").textContent = c.review;
+  $("cntSkip").textContent = c.skipped;
+}
+
 function renderGallery() {
+  updateTabCounts();
   filteredResults = getFiltered();
   const grid = $("galGrid");
   grid.innerHTML = "";
