@@ -119,6 +119,8 @@ class BatchManager:
         }
         self._thumb_cache: Dict[str, Tuple[float, bytes]] = {}
         self._stamp_thumb_cache: Dict[str, Tuple[float, str]] = {}
+        self._stamp_check_cache: Dict[str, Tuple[float, int, bool, str]] = {}
+        self._pick_lock = threading.Lock()
         self.lama_box: List[object] = [None]
         self.fix_wb: Optional[fg.WorkbenchState] = None
         self.media_rev = 1
@@ -222,6 +224,324 @@ class BatchManager:
             wb.reload_files(images, stamps, base_input_dir=out_dir if out_dir.is_dir() else None, preferred_name=preferred_name)
         return wb
 
+    def _count_images_in_dir(self, root_dir: Path, exclude_dirs: List[Path]) -> Tuple[int, str]:
+        resolved_root = root_dir.resolve()
+        resolved_ex = []
+        for ex in exclude_dirs:
+            try:
+                resolved_ex.append(ex.resolve())
+            except OSError:
+                continue
+        count = 0
+        root_err = ""
+
+        def _on_err(err: OSError) -> None:
+            nonlocal root_err
+            if not root_err:
+                try:
+                    err_path = Path(err.filename).resolve() if err.filename else resolved_root
+                except OSError:
+                    err_path = resolved_root
+                if err_path == resolved_root:
+                    root_err = str(err)
+
+        try:
+            for dirpath, dirnames, filenames in os.walk(resolved_root, onerror=_on_err):
+                dp = Path(dirpath)
+                kept_dirs: List[str] = []
+                for dn in dirnames:
+                    sub = dp / dn
+                    if any(rwb.is_inside_dir(sub, ex) for ex in resolved_ex):
+                        continue
+                    kept_dirs.append(dn)
+                dirnames[:] = kept_dirs
+                for fn in filenames:
+                    if os.path.splitext(fn)[1].lower() in rwb.IMAGE_EXTS:
+                        count += 1
+        except OSError as e:
+            return 0, str(e)
+        return count, root_err
+
+    def _inspect_stamps_dir(self, st_dir: Path) -> Dict[str, object]:
+        base = {
+            "key": "stamps",
+            "path": str(st_dir),
+            "exists": False,
+            "is_dir": False,
+            "status": "err",
+            "count": 0,
+            "error_count": 0,
+            "error_files": [],
+            "error": "",
+        }
+        try:
+            exists = st_dir.exists()
+            is_dir = st_dir.is_dir() if exists else False
+        except OSError as e:
+            base["error"] = str(e)
+            return base
+        base["exists"] = exists
+        base["is_dir"] = is_dir
+        if not exists:
+            base["error"] = "missing"
+            return base
+        if not is_dir:
+            base["error"] = "not_dir"
+            return base
+        try:
+            entries = sorted(st_dir.iterdir())
+        except OSError as e:
+            base["error"] = str(e)
+            return base
+
+        ok_count = 0
+        err_count = 0
+        err_files: List[str] = []
+        for p in entries:
+            if not p.is_file() or p.suffix.lower() not in rwb.IMAGE_EXTS:
+                continue
+            ck = str(p.resolve())
+            try:
+                st_stat = p.stat()
+                mtime, size = st_stat.st_mtime, st_stat.st_size
+            except OSError as e:
+                err_count += 1
+                if len(err_files) < 5:
+                    err_files.append(f"{p.name}: {e}")
+                continue
+            cached = self._stamp_check_cache.get(ck)
+            if cached is not None and cached[0] == mtime and cached[1] == size:
+                ok_flag, err_msg = cached[2], cached[3]
+            else:
+                try:
+                    rwb.load_stamp_template(p)
+                    ok_flag, err_msg = True, ""
+                except Exception as e:
+                    ok_flag, err_msg = False, str(e)
+                self._stamp_check_cache[ck] = (mtime, size, ok_flag, err_msg)
+            if ok_flag:
+                ok_count += 1
+            else:
+                err_count += 1
+                if len(err_files) < 5:
+                    err_files.append(f"{p.name}: {err_msg}" if err_msg else p.name)
+
+        base["count"] = ok_count
+        base["error_count"] = err_count
+        base["error_files"] = err_files
+        if ok_count > 0 and err_count == 0:
+            base["status"] = "ok"
+        elif ok_count > 0 and err_count > 0:
+            base["status"] = "warn"
+        elif ok_count == 0 and err_count > 0:
+            base["status"] = "err"
+            base["error"] = "load_failed"
+        else:
+            base["status"] = "warn"
+        return base
+
+    def inspect_dirs(self, cfg: Optional[Dict[str, object]] = None) -> Dict[str, Dict[str, object]]:
+        with self.lock:
+            base_dirs = dict(self.last_dirs)
+
+        resolved: Dict[str, Optional[Path]] = {}
+        raw_map: Dict[str, str] = {}
+        for ck in ("input", "output", "debug", "stamps"):
+            cfg_key = f"{ck}_dir"
+            if cfg is not None and cfg_key in cfg:
+                raw = rwb.clean_path_str(str(cfg.get(cfg_key, "") or ""))
+                raw_map[ck] = raw
+                if not raw:
+                    resolved[ck] = None
+                else:
+                    p = Path(raw)
+                    resolved[ck] = p.resolve() if p.is_absolute() else (self.base_dir / p).resolve()
+            else:
+                resolved[ck] = base_dirs[ck]
+                raw_map[ck] = str(base_dirs[ck])
+
+        stats: Dict[str, Dict[str, object]] = {}
+
+        def _empty_stat(ck: str) -> Dict[str, object]:
+            return {
+                "key": ck,
+                "path": "",
+                "exists": False,
+                "is_dir": False,
+                "status": "err",
+                "count": 0,
+                "error_count": 0,
+                "error_files": [],
+                "error": "empty",
+            }
+
+        in_dir = resolved["input"]
+        out_dir = resolved["output"]
+        dbg_dir = resolved["debug"]
+        st_dir = resolved["stamps"]
+
+        for ck, d in (("input", in_dir), ("output", out_dir), ("debug", dbg_dir)):
+            if d is None:
+                stats[ck] = _empty_stat(ck)
+                continue
+            item: Dict[str, object] = {
+                "key": ck,
+                "path": str(d),
+                "exists": False,
+                "is_dir": False,
+                "status": "err",
+                "count": 0,
+                "error_count": 0,
+                "error_files": [],
+                "error": "",
+            }
+            try:
+                exists = d.exists()
+                is_dir = d.is_dir() if exists else False
+            except OSError as e:
+                item["error"] = str(e)
+                stats[ck] = item
+                continue
+            item["exists"] = exists
+            item["is_dir"] = is_dir
+            if not exists:
+                if ck in ("output", "debug"):
+                    item["status"] = "missing"
+                    item["error"] = "missing"
+                else:
+                    item["status"] = "err"
+                    item["error"] = "missing"
+                stats[ck] = item
+                continue
+            if not is_dir:
+                item["status"] = "err"
+                item["error"] = "not_dir"
+                stats[ck] = item
+                continue
+
+            excludes: List[Path] = []
+            if ck == "input":
+                if st_dir is not None:
+                    excludes.append(st_dir)
+                if dbg_dir is not None:
+                    excludes.append(dbg_dir)
+                if out_dir is not None and out_dir.resolve() != d.resolve():
+                    excludes.append(out_dir)
+
+            cnt, err_msg = self._count_images_in_dir(d, excludes)
+            if err_msg:
+                item["status"] = "err"
+                item["error"] = err_msg
+            else:
+                item["count"] = cnt
+                if cnt > 0:
+                    item["status"] = "ok"
+                elif ck == "input":
+                    item["status"] = "warn"
+                else:
+                    item["status"] = "empty"
+            stats[ck] = item
+
+        if st_dir is None:
+            stats["stamps"] = _empty_stat("stamps")
+        else:
+            stats["stamps"] = self._inspect_stamps_dir(st_dir)
+
+        return stats
+
+    def _closest_existing_dir(self, raw: str, fallback_key: str) -> Path:
+        s = rwb.clean_path_str(raw or "")
+        if s:
+            p = Path(s)
+            cand = p if p.is_absolute() else (self.base_dir / p)
+        else:
+            cand = self.last_dirs.get(fallback_key, self.base_dir)
+        for cur in (cand, *cand.parents):
+            try:
+                if cur.is_dir():
+                    return cur.resolve()
+            except OSError:
+                continue
+        return self.base_dir
+
+    def pick_dir(self, key: str, current: str = "") -> Dict[str, object]:
+        if key not in ("input", "output", "debug", "stamps"):
+            return {"ok": False, "error": f"Unknown directory key: {key}"}
+        if not self._pick_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "busy": True,
+                "error": self._tr("已有文件夹选择窗口打开", "A folder dialog is already open"),
+            }
+        try:
+            init_dir = self._closest_existing_dir(current, key)
+            titles = {
+                "input": self._tr("选择 input 目录", "Select input directory"),
+                "output": self._tr("选择 output 目录", "Select output directory"),
+                "debug": self._tr("选择 debug 目录", "Select debug directory"),
+                "stamps": self._tr("选择 stamps 模板目录", "Select stamps directory"),
+            }
+            helper = (
+                "import json, os, sys\n"
+                "try:\n"
+                "    import tkinter as tk\n"
+                "    from tkinter import filedialog\n"
+                "except Exception as e:\n"
+                "    print(json.dumps({'ok': False, 'error': f'tkinter unavailable: {e}'}))\n"
+                "    raise SystemExit(0)\n"
+                "if sys.platform == 'win32':\n"
+                "    try:\n"
+                "        import ctypes\n"
+                "        ctypes.windll.shcore.SetProcessDpiAwareness(1)\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "init_dir = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+                "title = sys.argv[2] if len(sys.argv) > 2 else 'Select Folder'\n"
+                "root = tk.Tk()\n"
+                "root.withdraw()\n"
+                "try:\n"
+                "    root.wm_attributes('-topmost', True)\n"
+                "except Exception:\n"
+                "    pass\n"
+                "root.update_idletasks()\n"
+                "root.lift()\n"
+                "try:\n"
+                "    root.focus_force()\n"
+                "except Exception:\n"
+                "    pass\n"
+                "path = filedialog.askdirectory(parent=root, initialdir=init_dir or None, title=title)\n"
+                "root.destroy()\n"
+                "print(json.dumps({'ok': True, 'path': os.path.normpath(path) if path else ''}, ensure_ascii=False))\n"
+            )
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "utf-8"
+            proc = subprocess.run(
+                [sys.executable, "-c", helper, str(init_dir), titles[key]],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=300,
+            )
+            lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+            if not lines:
+                err_txt = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
+                return {"ok": False, "error": self._tr(f"无法打开文件夹弹窗: {err_txt}", f"Failed to open folder dialog: {err_txt}")}
+            payload = json.loads(lines[-1])
+            if not payload.get("ok"):
+                return {"ok": False, "error": str(payload.get("error") or "Folder dialog failed")}
+            chosen = str(payload.get("path") or "").strip()
+            if not chosen:
+                return {"ok": True, "cancelled": True, "path": ""}
+            return {"ok": True, "cancelled": False, "path": chosen}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": self._tr("选择文件夹超时", "Folder dialog timed out")}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            self._pick_lock.release()
+
     def refresh_workspace(self, cfg: Optional[Dict[str, object]] = None) -> Dict[str, object]:
         with self.lock:
             if cfg:
@@ -231,23 +551,23 @@ class BatchManager:
                         self.last_dirs[ck] = self._resolve_dir(str(raw), ck)
             self._thumb_cache.clear()
             self._stamp_thumb_cache.clear()
+            self._stamp_check_cache.clear()
             self.media_rev += 1
             dirs = {k: str(v) for k, v in self.last_dirs.items()}
-            in_dir = self.last_dirs["input"]
             st_dir = self.last_dirs["stamps"]
-            out_dir = self.last_dirs["output"]
-            dbg_dir = self.last_dirs["debug"]
             rev = self.media_rev
             has_fix = self.fix_wb is not None
 
-        in_count = len(rwb.collect_images(in_dir, [st_dir, dbg_dir, out_dir])) if in_dir.is_dir() else 0
-        out_count = len(fg.collect_images(out_dir)) if out_dir.is_dir() else 0
+        dir_stats = self.inspect_dirs()
+        in_count = int(dir_stats["input"]["count"])
+        out_count = int(dir_stats["output"]["count"])
         stamps = self.list_stamps_info(st_dir)
         if has_fix:
             self.ensure_fix_wb(reload=True)
         return {
             "ok": True,
             "dirs": dirs,
+            "dir_stats": dir_stats,
             "input_count": in_count,
             "output_count": out_count,
             "media_rev": rev,
@@ -333,17 +653,18 @@ class BatchManager:
     def get_init(self) -> Dict[str, object]:
         with self.lock:
             dirs = {k: str(v) for k, v in self.last_dirs.items()}
-            in_dir = self.last_dirs["input"]
             st_dir = self.last_dirs["stamps"]
-        in_count = len(rwb.collect_images(in_dir, [self.last_dirs["stamps"], self.last_dirs["debug"], self.last_dirs["output"]])) if in_dir.is_dir() else 0
+        prefs = self.load_prefs()
+        dir_stats = self.inspect_dirs()
         return {
             "token": self.token,
             "dirs": dirs,
-            "input_count": in_count,
-            "output_count": len(fg.collect_images(self.last_dirs["output"])) if self.last_dirs["output"].is_dir() else 0,
+            "dir_stats": dir_stats,
+            "input_count": int(dir_stats["input"]["count"]),
+            "output_count": int(dir_stats["output"]["count"]),
             "media_rev": self.media_rev,
             "stamps": self.list_stamps_info(st_dir),
-            "prefs": self.load_prefs(),
+            "prefs": prefs,
             "runtime": self.get_runtime_info(),
             "status": self.get_status(),
         }
@@ -406,6 +727,7 @@ class BatchManager:
         out_p = sdir / fn
         out_p.write_bytes(raw)
         self._stamp_thumb_cache.pop(str(out_p.resolve()), None)
+        self._stamp_check_cache.pop(str(out_p.resolve()), None)
         self._append_log(self._tr(f"已上传模板: {fn}", f"Uploaded template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
@@ -417,6 +739,7 @@ class BatchManager:
             raise FileNotFoundError(f"Template not found: {fn}")
         p.unlink()
         self._stamp_thumb_cache.pop(str(p), None)
+        self._stamp_check_cache.pop(str(p), None)
         self._append_log(self._tr(f"已删除模板: {fn}", f"Deleted template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
@@ -1341,7 +1664,30 @@ BATCH_HTML = r"""<!DOCTYPE html>
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .field label { font-size: 11.5px; color: #b8c2d6; display: flex; justify-content: space-between; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .field label { font-size: 11.5px; color: #b8c2d6; display: flex; justify-content: space-between; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dir-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .dir-row input[type=text] { flex: 1; min-width: 0; }
+  .dir-browse-btn { flex-shrink: 0; height: 29px; padding: 0 10px; font-size: 11.5px; }
+  .dir-status {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 500; line-height: 1.3;
+    padding: 1px 7px; border-radius: 99px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--muted);
+    white-space: nowrap; flex-shrink: 0; max-width: 196px; overflow: hidden; text-overflow: ellipsis;
+  }
+  .dir-status-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: #64748b; }
+  .dir-status.ok { color: #86efac; border-color: rgba(34, 197, 94, .34); background: rgba(34, 197, 94, .09); }
+  .dir-status.ok .dir-status-dot { background: var(--ok); }
+  .dir-status.warn { color: #fcd34d; border-color: rgba(245, 158, 11, .38); background: rgba(245, 158, 11, .10); }
+  .dir-status.warn .dir-status-dot { background: var(--vlm); }
+  .dir-status.err { color: #fca5a5; border-color: rgba(239, 68, 68, .42); background: rgba(239, 68, 68, .12); }
+  .dir-status.err .dir-status-dot { background: var(--bad); }
+  .dir-status.missing { color: #cbd5e1; border-color: rgba(148, 163, 184, .3); background: rgba(148, 163, 184, .08); }
+  .dir-status.missing .dir-status-dot { background: #94a3b8; }
+  .dir-status.empty { color: var(--muted); border-color: var(--border); background: var(--bg); }
+  .dir-status.empty .dir-status-dot { background: #64748b; }
+  .dir-status.loading { color: #93b4ff; border-color: rgba(79, 124, 255, .32); background: rgba(79, 124, 255, .09); }
+  .dir-status.loading .dir-status-dot { background: var(--accent); animation: pulse 1.2s infinite; }
   .field input[type=text], .field input[type=number], .field select, .field textarea {
     background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
     padding: 6px 8px; font-size: 12px; outline: none; width: 100%; font-family: inherit; transition: border-color .14s;
@@ -1509,12 +1855,34 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <aside class="sidebar">
       <div class="card">
         <div class="card-title"><span data-i18n="sec_dirs">Directories</span><span id="inCountLbl">0</span></div>
-        <div class="field"><label data-i18n="lbl_input">input dir</label><input type="text" id="dirInput" /></div>
-        <div class="grid2">
-          <div class="field"><label data-i18n="lbl_output">output dir</label><input type="text" id="dirOutput" /></div>
-          <div class="field"><label data-i18n="lbl_debug">debug dir</label><input type="text" id="dirDebug" /></div>
+        <div class="field">
+          <label><span data-i18n="lbl_input">input dir</span><span class="dir-status empty" id="dirStatusInput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <div class="dir-row">
+            <input type="text" id="dirInput" />
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="input" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+          </div>
         </div>
-        <div class="field"><label data-i18n="lbl_stamps">stamps dir</label><input type="text" id="dirStamps" /></div>
+        <div class="field">
+          <label><span data-i18n="lbl_output">output dir</span><span class="dir-status empty" id="dirStatusOutput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <div class="dir-row">
+            <input type="text" id="dirOutput" />
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="output" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+          </div>
+        </div>
+        <div class="field">
+          <label><span data-i18n="lbl_debug">debug dir</span><span class="dir-status empty" id="dirStatusDebug"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <div class="dir-row">
+            <input type="text" id="dirDebug" />
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="debug" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+          </div>
+        </div>
+        <div class="field">
+          <label><span data-i18n="lbl_stamps">stamps dir</span><span class="dir-status empty" id="dirStatusStamps"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <div class="dir-row">
+            <input type="text" id="dirStamps" />
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="stamps" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -1702,6 +2070,10 @@ const I18N = {
     btn_refresh: "↻ 刷新", btn_refresh_tip: "重新扫描 input / output / stamps 目录并同步补刀台",
     btn_stop: "停止任务", btn_start: "▶ 开始批处理",
     sec_dirs: "目录设置", lbl_input: "input 目录", lbl_output: "output 目录", lbl_debug: "debug 目录", lbl_stamps: "stamps 模板目录",
+    btn_browse: "浏览", btn_browsing: "选择中...", btn_browse_tip: "打开选择文件夹弹窗",
+    dir_checking: "检测中...", dir_unset: "未设置", dir_missing_err: "目录不存在", dir_missing_auto: "未创建",
+    dir_not_dir: "不是目录", dir_read_err: "读取失败", dir_load_err: "全部读取失败",
+    dir_tip_auto: "目录尚未创建，运行任务时会自动创建", dir_tip_input_excl: "（已排除 output/debug/stamps）",
     sec_stamps: "水印模板", btn_discover: "🤖 自动发现", btn_discover_tip: "调用 VLM 自动发现并提取透明水印模板", btn_upload: "+ 上传",
     lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 output/_unmatched.txt",
     lbl_disc_crops: "保存裁块到 debug/", lbl_disc_center: "未命中时加扫中心", btn_disc_start: "开始 VLM 自动发现模板",
@@ -1747,6 +2119,10 @@ const I18N = {
     btn_refresh: "↻ Refresh", btn_refresh_tip: "Rescan input / output / stamps folders and sync Fix Tool",
     btn_stop: "Stop", btn_start: "▶ Start Batch",
     sec_dirs: "Directories", lbl_input: "input dir", lbl_output: "output dir", lbl_debug: "debug dir", lbl_stamps: "stamps dir",
+    btn_browse: "Browse", btn_browsing: "Picking...", btn_browse_tip: "Open folder selection dialog",
+    dir_checking: "Checking...", dir_unset: "Not set", dir_missing_err: "Not found", dir_missing_auto: "Not created",
+    dir_not_dir: "Not a dir", dir_read_err: "Read error", dir_load_err: "All failed",
+    dir_tip_auto: "Folder does not exist yet; it will be created automatically when running", dir_tip_input_excl: " (excludes output/debug/stamps)",
     sec_stamps: "Templates", btn_discover: "🤖 Discover", btn_discover_tip: "Auto-discover & extract transparent templates with VLM", btn_upload: "+ Upload",
     lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan _unmatched.txt only",
     lbl_disc_crops: "Save crops to debug/", lbl_disc_center: "Scan center fallback", btn_disc_start: "Run VLM Auto-Discovery",
@@ -1806,6 +2182,9 @@ let lastStamps = [];
 let lastStatus = null;
 let lastRuntime = null;
 let lastInputCount = null;
+let lastDirStats = null;
+let dirCheckTimer = null;
+let dirCheckSeq = 0;
 let lastDevSig = "";
 let pollTimer = null;
 
@@ -1817,6 +2196,160 @@ function renderInCount() {
   }
 }
 
+const DIR_FIELDS = [
+  { key: "input", inputId: "dirInput", statusId: "dirStatusInput" },
+  { key: "output", inputId: "dirOutput", statusId: "dirStatusOutput" },
+  { key: "debug", inputId: "dirDebug", statusId: "dirStatusDebug" },
+  { key: "stamps", inputId: "dirStamps", statusId: "dirStatusStamps" },
+];
+
+function formatDirStat(key, st) {
+  if (!st) return { cls: "empty", text: "-", title: "" };
+  const err = String(st.error || "");
+  const pathLine = st.path ? (lang === "en" ? `Path: ${st.path}` : `路径: ${st.path}`) : "";
+  if (err === "empty") {
+    return {
+      cls: "err",
+      text: t("dir_unset"),
+      title: lang === "en" ? "Please enter or browse a folder path" : "请输入或点击「浏览」选择文件夹",
+    };
+  }
+  if (!st.exists) {
+    if (key === "output" || key === "debug") {
+      return {
+        cls: "missing",
+        text: t("dir_missing_auto"),
+        title: [pathLine, t("dir_tip_auto")].filter(Boolean).join("\n"),
+      };
+    }
+    return {
+      cls: "err",
+      text: t("dir_missing_err"),
+      title: [pathLine, lang === "en" ? "Directory does not exist" : "找不到该目录，请检查路径或点击「浏览」"].filter(Boolean).join("\n"),
+    };
+  }
+  if (!st.is_dir) {
+    return {
+      cls: "err",
+      text: t("dir_not_dir"),
+      title: [pathLine, lang === "en" ? "Path is not a directory" : "该路径不是文件夹"].filter(Boolean).join("\n"),
+    };
+  }
+  if (err && err !== "load_failed") {
+    return {
+      cls: "err",
+      text: t("dir_read_err"),
+      title: [pathLine, err].filter(Boolean).join("\n"),
+    };
+  }
+  const cnt = Number(st.count || 0);
+  const errCnt = Number(st.error_count || 0);
+  const errFiles = Array.isArray(st.error_files) ? st.error_files : [];
+  if (key === "stamps") {
+    const unit = lang === "en" ? (cnt === 1 ? "stamp" : "stamps") : "个模板";
+    if (errCnt > 0 && cnt === 0) {
+      return {
+        cls: "err",
+        text: lang === "en" ? `${errCnt} failed` : `${errCnt} 个加载失败`,
+        title: [pathLine, ...(errFiles.length ? [errFiles.join("\n")] : [])].filter(Boolean).join("\n"),
+      };
+    }
+    if (errCnt > 0) {
+      return {
+        cls: "warn",
+        text: lang === "en" ? `${cnt} ok · ${errCnt} err` : `${cnt} 正常 · ${errCnt} 失败`,
+        title: [
+          pathLine,
+          lang === "en" ? `Loaded ${cnt} templates, ${errCnt} failed to read:` : `已加载 ${cnt} 个模板，${errCnt} 个读取失败：`,
+          ...errFiles,
+        ].filter(Boolean).join("\n"),
+      };
+    }
+    if (cnt > 0) {
+      return {
+        cls: "ok",
+        text: lang === "en" ? `${cnt} ${unit}` : `已加载 ${cnt} ${unit}`,
+        title: [pathLine, lang === "en" ? `Loaded ${cnt} valid template(s)` : `已成功加载 ${cnt} 个有效模板`].filter(Boolean).join("\n"),
+      };
+    }
+    return {
+      cls: "warn",
+      text: lang === "en" ? "0 stamps" : "0 个模板",
+      title: [pathLine, lang === "en" ? "No template images found in this folder" : "当前目录下未找到水印模板图片"].filter(Boolean).join("\n"),
+    };
+  }
+
+  const unit = lang === "en" ? (cnt === 1 ? "img" : "imgs") : "张图片";
+  const tipParts = [pathLine];
+  if (cnt > 0) {
+    tipParts.push(lang === "en"
+      ? `${cnt} image(s) detected${key === "input" ? t("dir_tip_input_excl") : ""}`
+      : `共检测到 ${cnt} ${unit}${key === "input" ? t("dir_tip_input_excl") : ""}`);
+  } else {
+    tipParts.push(lang === "en"
+      ? `No image files found${key === "input" ? t("dir_tip_input_excl") : ""}`
+      : `当前目录下暂无图片${key === "input" ? t("dir_tip_input_excl") : ""}`);
+  }
+  return {
+    cls: st.status || (cnt > 0 ? "ok" : (key === "input" ? "warn" : "empty")),
+    text: lang === "en" ? `${cnt} ${unit}` : `${cnt} ${unit}`,
+    title: tipParts.filter(Boolean).join("\n"),
+  };
+}
+
+function setDirStatusChecking(key = null) {
+  for (const f of DIR_FIELDS) {
+    if (key && f.key !== key) continue;
+    const el = $(f.statusId);
+    if (!el) continue;
+    el.className = "dir-status loading";
+    const txt = el.querySelector(".dir-status-txt");
+    if (txt) txt.textContent = t("dir_checking");
+  }
+}
+
+function renderDirStats(stats) {
+  if (!stats || typeof stats !== "object") return;
+  lastDirStats = stats;
+  for (const f of DIR_FIELDS) {
+    const el = $(f.statusId);
+    if (!el || !stats[f.key]) continue;
+    const fmt = formatDirStat(f.key, stats[f.key]);
+    el.className = `dir-status ${fmt.cls}`;
+    el.title = fmt.title;
+    const txt = el.querySelector(".dir-status-txt");
+    if (txt) txt.textContent = fmt.text;
+  }
+  if (stats.input) {
+    lastInputCount = Number(stats.input.count || 0);
+    renderInCount();
+  }
+}
+
+function getDirPayload() {
+  return {
+    input_dir: $("dirInput").value,
+    output_dir: $("dirOutput").value,
+    debug_dir: $("dirDebug").value,
+    stamps_dir: $("dirStamps").value,
+  };
+}
+
+async function checkDirsStatus(immediate = false, showLoading = false) {
+  clearTimeout(dirCheckTimer);
+  const run = async () => {
+    const seq = ++dirCheckSeq;
+    if (showLoading) setDirStatusChecking();
+    try {
+      const r = await apiPost("/api/dirs/status", getDirPayload());
+      if (seq !== dirCheckSeq || !r || !r.ok || !r.dir_stats) return;
+      renderDirStats(r.dir_stats);
+    } catch {}
+  };
+  if (immediate) return run();
+  dirCheckTimer = setTimeout(run, 380);
+}
+
 function applyLang() {
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   $("btnLang").textContent = lang === "en" ? "中文" : "EN";
@@ -1824,6 +2357,7 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   renderInCount();
+  if (lastDirStats) renderDirStats(lastDirStats);
   if (lastStatus) applyStatus(lastStatus);
   else $("logBox").textContent = t("log_ready");
   if (lastRuntime) renderRuntime(lastRuntime, true);
@@ -1951,28 +2485,26 @@ function switchMainTab(name, openRel = "") {
   }
 }
 
-async function doRefresh(openRel = "") {
+async function doRefresh(openRel = "", silent = false) {
   const btn = $("btnRefresh");
   btn.disabled = true;
   try {
-    const r = await apiPost("/api/refresh", {
-      input_dir: $("dirInput").value,
-      output_dir: $("dirOutput").value,
-      debug_dir: $("dirDebug").value,
-      stamps_dir: $("dirStamps").value,
-    });
+    const r = await apiPost("/api/refresh", getDirPayload());
     if (!r.ok) { toast(r.error || "Refresh failed"); return; }
     mediaRev = r.media_rev || (mediaRev + 1);
     lastInputCount = r.input_count;
     renderInCount();
+    if (r.dir_stats) renderDirStats(r.dir_stats);
     $("dirBadge").textContent = `in: ${r.input_count} · out: ${r.output_count}`;
     renderStamps(r.stamps);
     renderGallery();
     if (modalIdx >= 0) renderModal();
     if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: openRel }, "*");
-    toast(lang === "en"
-      ? `Refreshed: in ${r.input_count} · out ${r.output_count} · stamps ${r.stamps.length}`
-      : `已刷新：input ${r.input_count} 张 · output ${r.output_count} 张 · 模板 ${r.stamps.length} 个`);
+    if (!silent) {
+      toast(lang === "en"
+        ? `Refreshed: in ${r.input_count} · out ${r.output_count} · stamps ${r.stamps.length}`
+        : `已刷新：input ${r.input_count} 张 · output ${r.output_count} 张 · 模板 ${r.stamps.length} 个`);
+    }
   } catch (e) {
     toast(e.message);
   } finally {
@@ -2027,7 +2559,7 @@ function renderStamps(stamps) {
       const msg = lang === "en" ? `Delete template ${st.file}?` : `确定删除模板 ${st.file}？`;
       if (!confirm(msg)) return;
       const r = await apiPost("/api/stamp/delete", { file: st.file });
-      if (r.ok) { renderStamps(r.stamps); toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`); }
+      if (r.ok) { renderStamps(r.stamps); checkDirsStatus(true); toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`); }
       else toast(r.error || "Delete failed");
     };
     g.appendChild(d);
@@ -2356,14 +2888,14 @@ function applyStatus(s) {
 
   if (typeof s.stamps_updated_seq === "number" && s.stamps_updated_seq > lastStampsSeq) {
     lastStampsSeq = s.stamps_updated_seq;
-    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) renderStamps(d.stamps); }).catch(() => {});
+    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
   }
 
   if (typeof s.discover_done_seq === "number" && s.discover_done_seq > lastDiscoverSeq) {
     const isBoot = lastDiscoverSeq === 0 && !pollTimer;
     lastDiscoverSeq = s.discover_done_seq;
     if (!isBoot) {
-      fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) renderStamps(d.stamps); }).catch(() => {});
+      fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
       const sm = s.discover_summary || {};
       if (sm.ok) {
         const nNew = (sm.saved || []).length;
@@ -2383,6 +2915,7 @@ async function poll() {
     if (!s.running && !s.discover_running && pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
+      checkDirsStatus(true);
       if (lastDiscoverSeq === s.discover_done_seq && s.total > 0 && s.done >= s.total) {
         toast(lang === "en" ? "Batch completed" : "批处理已结束");
       }
@@ -2404,6 +2937,44 @@ PERSIST_IDS.forEach((id) => {
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
     el.addEventListener("input", () => savePrefs(false));
   }
+});
+DIR_FIELDS.forEach((f) => {
+  const el = $(f.inputId);
+  if (!el) return;
+  el.addEventListener("input", () => checkDirsStatus(false));
+  el.addEventListener("change", () => {
+    const busy = !!(lastStatus && (lastStatus.running || lastStatus.discover_running));
+    if (busy) checkDirsStatus(true, true);
+    else doRefresh("", true);
+  });
+});
+document.querySelectorAll(".dir-browse-btn").forEach((btn) => {
+  btn.onclick = async () => {
+    const key = btn.dataset.pickKey;
+    const meta = DIR_FIELDS.find((x) => x.key === key);
+    if (!meta) return;
+    const allBtns = [...document.querySelectorAll(".dir-browse-btn")];
+    allBtns.forEach((b) => { b.disabled = true; });
+    btn.textContent = t("btn_browsing");
+    try {
+      const r = await apiPost("/api/dirs/pick", { key, current: $(meta.inputId).value });
+      if (!r.ok) {
+        toast(r.error || (lang === "en" ? "Failed to open folder dialog" : "打开文件夹弹窗失败"), 3600);
+        return;
+      }
+      if (!r.cancelled && r.path) {
+        $(meta.inputId).value = r.path;
+        savePrefs(true);
+        const busy = !!(lastStatus && (lastStatus.running || lastStatus.discover_running));
+        if (busy) await checkDirsStatus(true, true);
+        else await doRefresh("", true);
+      }
+    } catch (e) {
+      toast(e.message, 3600);
+    } finally {
+      allBtns.forEach((b) => { b.disabled = false; b.textContent = t("btn_browse"); });
+    }
+  };
 });
 document.querySelectorAll(".tab").forEach((b) => {
   b.onclick = () => {
@@ -2430,7 +3001,7 @@ $("stampUpload").onchange = async (e) => {
   const rd = new FileReader();
   rd.onload = async () => {
     const r = await apiPost("/api/stamp/upload", { file: f.name, data_b64: rd.result });
-    if (r.ok) { renderStamps(r.stamps); toast(lang === "en" ? `Uploaded ${f.name}` : `已上传模板 ${f.name}`); }
+    if (r.ok) { renderStamps(r.stamps); checkDirsStatus(true); toast(lang === "en" ? `Uploaded ${f.name}` : `已上传模板 ${f.name}`); }
     else toast(r.error || "Upload failed");
   };
   rd.readAsDataURL(f);
@@ -2602,7 +3173,7 @@ window.addEventListener("message", (e) => {
     mediaRev += 1;
     renderGallery();
   } else if (msg.type === "fix_stamp_added") {
-    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) renderStamps(d.stamps); }).catch(() => {});
+    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
   }
 });
 
@@ -2623,7 +3194,15 @@ window.addEventListener("message", (e) => {
   mediaRev = d.media_rev || 1;
   lastInputCount = d.input_count;
   renderInCount();
+  if (d.dir_stats) renderDirStats(d.dir_stats);
   $("dirBadge").textContent = `in: ${d.input_count} · out: ${d.output_count || 0}`;
+  const dirsChanged = (
+    $("dirInput").value !== d.dirs.input ||
+    $("dirOutput").value !== d.dirs.output ||
+    $("dirDebug").value !== d.dirs.debug ||
+    $("dirStamps").value !== d.dirs.stamps
+  );
+  if (dirsChanged) checkDirsStatus(true, true);
   renderStamps(d.stamps);
   lastDiscoverSeq = d.status.discover_done_seq || 0;
   lastStampsSeq = d.status.stamps_updated_seq || 0;
@@ -2751,6 +3330,13 @@ def make_handler(mgr: BatchManager):
                     self._send_json(HTTPStatus.OK, mgr.start_job(body))
                 elif path == "/api/refresh":
                     self._send_json(HTTPStatus.OK, mgr.refresh_workspace(body))
+                elif path == "/api/dirs/status":
+                    self._send_json(HTTPStatus.OK, {"ok": True, "dir_stats": mgr.inspect_dirs(body)})
+                elif path == "/api/dirs/pick":
+                    self._send_json(HTTPStatus.OK, mgr.pick_dir(
+                        str(body.get("key", "")),
+                        str(body.get("current", "")),
+                    ))
                 elif path == "/api/prefs":
                     self._send_json(HTTPStatus.OK, mgr.save_prefs(body))
                 elif path == "/api/stop":
