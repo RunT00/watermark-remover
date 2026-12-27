@@ -1355,7 +1355,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     <span><span data-i18n="st_coord">Cursor</span>: <b id="stCoord">-</b></span>
     <span><span data-i18n="st_zoom">Zoom</span>: <b id="stZoom">100%</b></span>
     <span style="flex:1"></span>
-    <span id="stMsg">Ready</span>
+    <span id="stMsg" data-i18n="st_msg_init">Ready</span>
   </footer>
 </div>
 
@@ -1406,6 +1406,7 @@ const FIX_I18N = {
     msg_shutdown_done: "服务已关闭，可以关闭本标签页。",
     st_ready: "就绪：左键盖章 · 右键刷涂 · Space 平移 · 滚轮缩放",
     st_empty: "目录暂无图片，请先运行批处理或点顶部刷新",
+    st_msg_init: "就绪",
     msg_not_found_fix: "在补刀列表中未找到该图片，请点顶部刷新",
   },
   en: {
@@ -1444,6 +1445,7 @@ const FIX_I18N = {
     msg_shutdown_done: "Server stopped. You can close this tab.",
     st_ready: "Ready: left-click stamp · right-drag brush · Space pan · wheel zoom",
     st_empty: "No images found. Run a batch first or click Refresh.",
+    st_msg_init: "Ready",
     msg_not_found_fix: "Image not found in Fix Tool list. Click Refresh at the top.",
   },
 };
@@ -1470,6 +1472,7 @@ function applyFixLang(nextLang) {
     updateSaveModeBadge();
     renderImageList();
     renderStamps();
+    if (state._statusUpdater) updateStatus(state._statusUpdater());
     if (state.curr) render();
   }
 }
@@ -1497,6 +1500,7 @@ const state = {
   autoSnap: true,
   queueMode: false,
   saveMode: "inplace",
+  _statusUpdater: null,
   margin: 120,
   zoom: 1.0,
   cx: 0,
@@ -1813,6 +1817,10 @@ function updateStatus(msg = null) {
   $("stZoom").textContent = `${Math.round(state.zoom * 100)}%`;
   if (msg !== null) $("stMsg").textContent = msg;
 }
+function setStatusFrom(fn) {
+  state._statusUpdater = fn;
+  updateStatus(fn());
+}
 
 function syncListItem(curr) {
   const item = state.images[curr.idx];
@@ -1870,7 +1878,8 @@ function selectStamp(i) {
   state.stampIdx = (i + state.stamps.length) % state.stamps.length;
   renderStamps();
   scheduleStampMask();
-  updateStatus(`${ft("lbl_stamp")}: ${state.stamps[state.stampIdx].name}`);
+  const name = state.stamps[state.stampIdx].name;
+  setStatusFrom(() => `${ft("lbl_stamp")}: ${name}`);
 }
 
 function setTool(t) {
@@ -1920,7 +1929,8 @@ async function switchImage(idx) {
     await refreshCurrImages(true);
     fitView();
     syncListItem(state.curr);
-    updateStatus(`${ft("st_opened")} ${state.curr.name}`);
+    const openedName = state.curr.name;
+    setStatusFrom(() => `${ft("st_opened")} ${openedName}`);
   } catch (e) {
     toast(ft("msg_load_fail") + e.message);
   } finally {
@@ -1938,10 +1948,11 @@ async function doAutoFit() {
       state.angle = r.angle;
       syncControls();
       await fetchStampMask();
-      const msg = `${ft("msg_fit_ok")}: scale=${r.scale.toFixed(2)}×, angle=${r.angle >= 0 ? "+" : ""}${r.angle.toFixed(1)}°, NCC=${r.ncc.toFixed(2)}`;
-      toast(msg); updateStatus(msg);
+      const msgFn = () => `${ft("msg_fit_ok")}: scale=${r.scale.toFixed(2)}×, angle=${r.angle >= 0 ? "+" : ""}${r.angle.toFixed(1)}°, NCC=${r.ncc.toFixed(2)}`;
+      toast(msgFn()); setStatusFrom(msgFn);
     } else {
       toast(`${ft("msg_fit_low")} (NCC=${r.ncc.toFixed(2)})${ft("msg_fit_hint")}`);
+      state._statusUpdater = null;
       updateStatus(`Auto-fit NCC=${r.ncc.toFixed(2)}`);
     }
   } finally {
@@ -1981,7 +1992,7 @@ async function applyMaskCanvas(mCanvas, label) {
     state.curr = r.state;
     await refreshCurrImages(false);
     syncListItem(state.curr);
-    updateStatus(`${ft("msg_repaired")} ${r.pixels} px (${r.backend}, ${r.ms}ms)`);
+    setStatusFrom(() => `${ft("msg_repaired")} ${r.pixels} px (${r.backend}, ${r.ms}ms)`);
   } catch (e) {
     toast(ft("msg_repair_fail") + e.message);
   } finally {
@@ -2014,8 +2025,8 @@ async function handleStampClick(ix, iy) {
       updateQueueUI();
       render();
     }
-    const snapTxt = r.snapped ? `${ft("lbl_snap")}(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `click NCC=${r.ncc0}`;
-    updateStatus(`${ft("msg_queued")} (${r.tx},${r.ty}) · ${snapTxt}`);
+    const snapFn = () => r.snapped ? `${ft("lbl_snap")}(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `click NCC=${r.ncc0}`;
+    setStatusFrom(() => `${ft("msg_queued")} (${r.tx},${r.ty}) · ${snapFn()}`);
     return;
   }
 
@@ -2029,8 +2040,8 @@ async function handleStampClick(ix, iy) {
     state.curr = r.state;
     await refreshCurrImages(false);
     syncListItem(state.curr);
-    const snapTxt = r.snapped ? `${ft("lbl_snap")}(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `NCC=${r.ncc0}`;
-    updateStatus(`${ft("msg_stamp_done")} ${r.pixels}px (${r.backend||"-"}, ${r.ms||0}ms) · ${snapTxt}`);
+    const snapFn = () => r.snapped ? `${ft("lbl_snap")}(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `NCC=${r.ncc0}`;
+    setStatusFrom(() => `${ft("msg_stamp_done")} ${r.pixels}px (${r.backend||"-"}, ${r.ms||0}ms) · ${snapFn()}`);
   } catch (e) {
     toast(ft("msg_stamp_fail") + e.message);
   } finally {
@@ -2045,7 +2056,8 @@ async function doUndo() {
   state.curr = await apiPost("/api/undo");
   await refreshCurrImages(false);
   syncListItem(state.curr);
-  updateStatus(`${ft("msg_undo_left")}${state.curr.undo_count}${ft("msg_undo_unit")}`);
+  const left = state.curr.undo_count;
+  setStatusFrom(() => `${ft("msg_undo_left")}${left}${ft("msg_undo_unit")}`);
   render();
 }
 async function doRedo() {
@@ -2053,7 +2065,7 @@ async function doRedo() {
   state.curr = await apiPost("/api/redo");
   await refreshCurrImages(false);
   syncListItem(state.curr);
-  updateStatus(ft("msg_redo"));
+  setStatusFrom(() => ft("msg_redo"));
   render();
 }
 async function doReset() {
@@ -2076,7 +2088,7 @@ async function doSave(nextAfter = false) {
     syncListItem(state.curr);
     if (ok) {
       toast(`${ft("msg_saved")}: ${state.curr.save_name}`);
-      updateStatus(`${ft("msg_saved")} ${r.path}`);
+      setStatusFrom(() => `${ft("msg_saved")} ${r.path}`);
       if (API_BASE && window.parent && window.parent !== window) {
         window.parent.postMessage({ type: "fix_saved", name: state.curr.name }, "*");
       }
@@ -2337,7 +2349,7 @@ $("btnCropStamp").onclick = () => {
     document.querySelectorAll("[data-tool]").forEach((b) => b.classList.remove("active"));
     $("btnCropStamp").classList.add("active");
     canvas.style.cursor = "crosshair";
-    updateStatus(ft("msg_crop_mode"));
+    setStatusFrom(() => ft("msg_crop_mode"));
   }
 };
 $("btnCompare").onclick = () => {
@@ -2397,7 +2409,8 @@ async function bootInit(keepView = false) {
   await Promise.all([refreshCurrImages(true), fetchStampMask()]);
   resizeCanvas();
   fitView();
-  updateStatus(state.images.length ? ft("st_ready") : ft("st_empty"));
+  const hasImgs = state.images.length > 0;
+  setStatusFrom(() => hasImgs ? ft("st_ready") : ft("st_empty"));
 }
 
 window.addEventListener("message", async (e) => {

@@ -1805,10 +1805,17 @@ let fixLoaded = false;
 let lastStamps = [];
 let lastStatus = null;
 let lastRuntime = null;
+let lastInputCount = null;
 let lastDevSig = "";
 let pollTimer = null;
 
 function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key; }
+
+function renderInCount() {
+  if (lastInputCount !== null) {
+    $("inCountLbl").textContent = `${lastInputCount} ${t("pending_unit")}`;
+  }
+}
 
 function applyLang() {
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
@@ -1816,6 +1823,7 @@ function applyLang() {
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  renderInCount();
   if (lastStatus) applyStatus(lastStatus);
   else $("logBox").textContent = t("log_ready");
   if (lastRuntime) renderRuntime(lastRuntime, true);
@@ -1949,7 +1957,8 @@ async function doRefresh(openRel = "") {
     });
     if (!r.ok) { toast(r.error || "Refresh failed"); return; }
     mediaRev = r.media_rev || (mediaRev + 1);
-    $("inCountLbl").textContent = `${r.input_count} ${t("pending_unit")}`;
+    lastInputCount = r.input_count;
+    renderInCount();
     $("dirBadge").textContent = `in: ${r.input_count} · out: ${r.output_count}`;
     renderStamps(r.stamps);
     renderGallery();
@@ -2329,6 +2338,8 @@ function applyStatus(s) {
     const nearBottom = lb.scrollHeight - lb.scrollTop - lb.clientHeight < 60;
     lb.textContent = s.logs.join("\n") || t("log_ready");
     if (nearBottom) lb.scrollTop = lb.scrollHeight;
+  } else if (!s.logs || s.logs.length === 0) {
+    $("logBox").textContent = t(busy ? "log_starting" : "log_ready");
   }
 
   if (s.results && s.results.length !== lastResCount) {
@@ -2604,7 +2615,8 @@ window.addEventListener("message", (e) => {
     applyLang();
   }
   mediaRev = d.media_rev || 1;
-  $("inCountLbl").textContent = `${d.input_count} ${t("pending_unit")}`;
+  lastInputCount = d.input_count;
+  renderInCount();
   $("dirBadge").textContent = `in: ${d.input_count} · out: ${d.output_count || 0}`;
   renderStamps(d.stamps);
   lastDiscoverSeq = d.status.discover_done_seq || 0;
