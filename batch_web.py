@@ -124,7 +124,7 @@ class BatchManager:
         self.media_rev = 1
         self.config_path = self.base_dir / ".workbench_config.json"
         _init_prefs = self.load_prefs()
-        self.ui_lang = str(_init_prefs.get("_lang", "zh") or "zh")
+        self.ui_lang = str(_init_prefs.get("_lang", "en") or "en")
         self.lama_device = str(_init_prefs.get("cfgLamaDevice", "auto") or "auto").strip().lower()
         self._device_info: Optional[Dict[str, object]] = None
 
@@ -1232,7 +1232,7 @@ class BatchManager:
 # ---------------------------------------------------------------------------
 
 BATCH_HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1493,135 +1493,135 @@ BATCH_HTML = r"""<!DOCTYPE html>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">✦</span>Watermark <span>Workbench</span></div>
     <div class="nav-tabs">
-      <button class="nav-tab active" data-main-tab="batch" data-i18n="nav_batch">批量处理</button>
-      <button class="nav-tab" data-main-tab="fix" data-i18n="nav_fix">手动补刀</button>
+      <button class="nav-tab active" data-main-tab="batch" data-i18n="nav_batch">Batch</button>
+      <button class="nav-tab" data-main-tab="fix" data-i18n="nav_fix">Fix Tool</button>
     </div>
-    <span class="state-pill"><span class="dot" id="stateDot"></span><span id="runStateText">空闲</span></span>
+    <span class="state-pill"><span class="dot" id="stateDot"></span><span id="runStateText">Idle</span></span>
     <span class="pill" id="dirBadge">in: 0 · out: 0</span>
     <div class="spacer"></div>
-    <button class="btn sm lang-btn" id="btnLang" title="Switch language / 切换语言">EN</button>
-    <button class="btn sm" id="btnRefresh" data-i18n="btn_refresh" data-i18n-title="btn_refresh_tip">↻ 刷新</button>
-    <button class="btn danger batch-only" id="btnStop" disabled data-i18n="btn_stop">停止任务</button>
-    <button class="btn primary batch-only" id="btnStart" data-i18n="btn_start">▶ 开始批处理</button>
+    <button class="btn sm lang-btn" id="btnLang" title="Switch language / 切换语言">中文</button>
+    <button class="btn sm" id="btnRefresh" data-i18n="btn_refresh" data-i18n-title="btn_refresh_tip" title="Rescan input / output / stamps folders and sync Fix Tool">↻ Refresh</button>
+    <button class="btn danger batch-only" id="btnStop" disabled data-i18n="btn_stop">Stop</button>
+    <button class="btn primary batch-only" id="btnStart" data-i18n="btn_start">▶ Start Batch</button>
   </header>
 
   <div class="batch-view" id="batchView">
     <aside class="sidebar">
       <div class="card">
-        <div class="card-title"><span data-i18n="sec_dirs">目录设置</span><span id="inCountLbl">0</span></div>
-        <div class="field"><label data-i18n="lbl_input">input 目录</label><input type="text" id="dirInput" /></div>
+        <div class="card-title"><span data-i18n="sec_dirs">Directories</span><span id="inCountLbl">0</span></div>
+        <div class="field"><label data-i18n="lbl_input">input dir</label><input type="text" id="dirInput" /></div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_output">output 目录</label><input type="text" id="dirOutput" /></div>
-          <div class="field"><label data-i18n="lbl_debug">debug 目录</label><input type="text" id="dirDebug" /></div>
+          <div class="field"><label data-i18n="lbl_output">output dir</label><input type="text" id="dirOutput" /></div>
+          <div class="field"><label data-i18n="lbl_debug">debug dir</label><input type="text" id="dirDebug" /></div>
         </div>
-        <div class="field"><label data-i18n="lbl_stamps">stamps 模板目录</label><input type="text" id="dirStamps" /></div>
+        <div class="field"><label data-i18n="lbl_stamps">stamps dir</label><input type="text" id="dirStamps" /></div>
       </div>
 
       <div class="card">
         <div class="card-title">
-          <span><span data-i18n="sec_stamps">水印模板</span> (<span id="stCount">0</span>)</span>
+          <span><span data-i18n="sec_stamps">Templates</span> (<span id="stCount">0</span>)</span>
           <span style="display:flex;gap:5px">
-            <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-title="btn_discover_tip">🤖 自动发现</button>
-            <label class="btn sm" style="cursor:pointer"><span data-i18n="btn_upload">+ 上传</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
+            <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-title="btn_discover_tip" title="Auto-discover & extract transparent templates with VLM">🤖 Discover</button>
+            <label class="btn sm" style="cursor:pointer"><span data-i18n="btn_upload">+ Upload</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
           </span>
         </div>
         <div class="drawer" id="discoverDrawer">
           <div class="grid2">
-            <div class="field"><label data-i18n="lbl_disc_sample">采样数 (0=全扫)</label><input type="number" id="discSample" value="24" min="0" /></div>
-            <div class="field"><label data-i18n="lbl_disc_min">最少出现图数</label><input type="number" id="discMinImgs" value="2" min="1" /></div>
+            <div class="field"><label data-i18n="lbl_disc_sample">Samples (0=all)</label><input type="number" id="discSample" value="24" min="0" /></div>
+            <div class="field"><label data-i18n="lbl_disc_min">Min images</label><input type="number" id="discMinImgs" value="2" min="1" /></div>
           </div>
-          <label class="chk"><span data-i18n="lbl_disc_um">仅扫 output/_unmatched.txt</span><input type="checkbox" id="discUnmatched" /></label>
-          <label class="chk"><span data-i18n="lbl_disc_crops">保存裁块到 debug/</span><input type="checkbox" id="discSaveCrops" /></label>
-          <label class="chk"><span data-i18n="lbl_disc_center">未命中时加扫中心</span><input type="checkbox" id="discCenter" /></label>
-          <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">开始 VLM 自动发现模板</button>
+          <label class="chk"><span data-i18n="lbl_disc_um">Scan _unmatched.txt only</span><input type="checkbox" id="discUnmatched" /></label>
+          <label class="chk"><span data-i18n="lbl_disc_crops">Save crops to debug/</span><input type="checkbox" id="discSaveCrops" /></label>
+          <label class="chk"><span data-i18n="lbl_disc_center">Scan center fallback</span><input type="checkbox" id="discCenter" /></label>
+          <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">Run VLM Auto-Discovery</button>
         </div>
         <div class="stamps-grid" id="stampsGrid"></div>
       </div>
 
       <div class="card">
-        <div class="card-title"><span data-i18n="sec_params">匹配与修补参数</span></div>
+        <div class="card-title"><span data-i18n="sec_params">Matching & Inpainting</span></div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_mode">修补模式</label><select id="cfgMode"><option value="inpaint">inpaint (推荐)</option><option value="auto">auto (逆混合优先)</option></select></div>
-          <div class="field"><label data-i18n="lbl_cleanup">修补后端</label><select id="cfgCleanup"><option value="lama">LaMa (推荐)</option><option value="telea">Telea (快速)</option><option value="none">none (仅检测)</option></select></div>
+          <div class="field"><label data-i18n="lbl_mode">Mode</label><select id="cfgMode"><option value="inpaint" data-i18n="opt_mode_inpaint">inpaint (recommended)</option><option value="auto" data-i18n="opt_mode_auto">auto (unblend first)</option></select></div>
+          <div class="field"><label data-i18n="lbl_cleanup">Backend</label><select id="cfgCleanup"><option value="lama" data-i18n="opt_clean_lama">LaMa (recommended)</option><option value="telea" data-i18n="opt_clean_telea">Telea (fast)</option><option value="none" data-i18n="opt_clean_none">none (detect only)</option></select></div>
         </div>
         <div class="field">
           <label style="display:flex;justify-content:space-between;align-items:center">
-            <span data-i18n="lbl_lama_dev">LaMa 计算设备</span>
+            <span data-i18n="lbl_lama_dev">LaMa Device</span>
             <span id="lamaDevHint" style="font-size:10px;color:var(--muted);font-weight:400">-</span>
           </label>
           <select id="cfgLamaDevice">
-            <option value="auto" data-i18n="opt_dev_auto">auto (自动优先显卡)</option>
-            <option value="cuda:0" data-i18n="opt_dev_cuda">cuda:0 (加载到显存 GPU)</option>
-            <option value="cpu" data-i18n="opt_dev_cpu">cpu (仅内存 / CPU)</option>
+            <option value="auto" data-i18n="opt_dev_auto">auto (prefer GPU)</option>
+            <option value="cuda:0" data-i18n="opt_dev_cuda">cuda:0 (GPU VRAM)</option>
+            <option value="cpu" data-i18n="opt_dev_cpu">cpu (RAM / CPU only)</option>
           </select>
         </div>
         <div class="grid3">
-          <div class="field"><label data-i18n="lbl_min_s">最小缩放</label><input type="number" id="cfgMinS" step="0.05" value="0.35" /></div>
-          <div class="field"><label data-i18n="lbl_max_s">最大缩放</label><input type="number" id="cfgMaxS" step="0.05" value="2.50" /></div>
-          <div class="field"><label data-i18n="lbl_ang">角度半宽</label><input type="number" id="cfgAng" step="1" value="16" /></div>
+          <div class="field"><label data-i18n="lbl_min_s">Min scale</label><input type="number" id="cfgMinS" step="0.05" value="0.35" /></div>
+          <div class="field"><label data-i18n="lbl_max_s">Max scale</label><input type="number" id="cfgMaxS" step="0.05" value="2.50" /></div>
+          <div class="field"><label data-i18n="lbl_ang">Angle ±°</label><input type="number" id="cfgAng" step="1" value="16" /></div>
         </div>
         <div class="grid3">
-          <div class="field"><label data-i18n="lbl_thr">NCC 阈值</label><input type="number" id="cfgThr" step="0.02" value="0.45" /></div>
-          <div class="field"><label data-i18n="lbl_edge_thr">边缘阈值</label><input type="number" id="cfgEdgeThr" step="0.02" value="0.40" /></div>
-          <div class="field"><label data-i18n="lbl_dilate">掩膜膨胀</label><input type="number" id="cfgDilate" step="1" value="2" /></div>
+          <div class="field"><label data-i18n="lbl_thr">NCC thresh</label><input type="number" id="cfgThr" step="0.02" value="0.45" /></div>
+          <div class="field"><label data-i18n="lbl_edge_thr">Edge thresh</label><input type="number" id="cfgEdgeThr" step="0.02" value="0.40" /></div>
+          <div class="field"><label data-i18n="lbl_dilate">Dilate</label><input type="number" id="cfgDilate" step="1" value="2" /></div>
         </div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_mask_thr">掩膜阈值</label><input type="number" id="cfgMaskThr" step="0.01" value="0.13" /></div>
-          <div class="field"><label data-i18n="lbl_close_k">闭运算 (-1自动)</label><input type="number" id="cfgCloseK" step="1" value="-1" /></div>
+          <div class="field"><label data-i18n="lbl_mask_thr">Mask thresh</label><input type="number" id="cfgMaskThr" step="0.01" value="0.13" /></div>
+          <div class="field"><label data-i18n="lbl_close_k">Close (-1 auto)</label><input type="number" id="cfgCloseK" step="1" value="-1" /></div>
         </div>
-        <label class="chk" data-i18n-title="hint_resume"><span data-i18n="lbl_overwrite">覆盖已有成品 (--overwrite)</span><input type="checkbox" id="cfgOverwrite" /></label>
-        <label class="chk"><span data-i18n="lbl_copy_um">未匹配原样复制 (--copy-unmatched)</span><input type="checkbox" id="cfgCopyUM" checked /></label>
-        <label class="chk"><span data-i18n="lbl_debug_out">输出调试框图 (--debug)</span><input type="checkbox" id="cfgDebug" checked /></label>
-        <label class="chk"><span data-i18n="lbl_multi">单图多模板 (--multi-stamp)</span><input type="checkbox" id="cfgMulti" /></label>
-        <div class="field"><label data-i18n="lbl_texts">文字兜底（逗号分隔，可选）</label><input type="text" id="cfgTexts" data-i18n-ph="ph_texts" placeholder="留空则仅用图片模板" /></div>
+        <label class="chk" data-i18n-title="hint_resume" title="Resume is ON by default: existing files in output/ are skipped."><span data-i18n="lbl_overwrite">Overwrite existing (--overwrite)</span><input type="checkbox" id="cfgOverwrite" /></label>
+        <label class="chk"><span data-i18n="lbl_copy_um">Copy unmatched (--copy-unmatched)</span><input type="checkbox" id="cfgCopyUM" checked /></label>
+        <label class="chk"><span data-i18n="lbl_debug_out">Save debug images (--debug)</span><input type="checkbox" id="cfgDebug" checked /></label>
+        <label class="chk"><span data-i18n="lbl_multi">Multi-stamp per image (--multi-stamp)</span><input type="checkbox" id="cfgMulti" /></label>
+        <div class="field"><label data-i18n="lbl_texts">Text fallback (comma-sep, optional)</label><input type="text" id="cfgTexts" data-i18n-ph="ph_texts" placeholder="Leave empty to use image stamps only" /></div>
       </div>
 
       <div class="card">
         <div class="card-title">
-          <span data-i18n="sec_vlm">VLM 模型与叠加文字检测</span>
+          <span data-i18n="sec_vlm">VLM Model & Overlay Text</span>
           <span style="display:flex;gap:4px">
-            <button class="btn sm ghost" id="btnToggleVlmAdv" data-i18n="btn_model_opts">⚙ 模型参数</button>
-            <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm">测试连接</button>
+            <button class="btn sm ghost" id="btnToggleVlmAdv" data-i18n="btn_model_opts">⚙ Model Opts</button>
+            <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm">Ping VLM</button>
           </span>
         </div>
-        <label class="chk"><span data-i18n="lbl_use_vlm">启用 VLM 检测所有叠加文字</span><input type="checkbox" id="cfgUseVlm" /></label>
-        <label class="chk"><span data-i18n="lbl_vlm_verify">修补后 VLM 自动验收复修</span><input type="checkbox" id="cfgVlmVerify" /></label>
-        <label class="chk"><span data-i18n="lbl_vlm_save_st">VLM 命中新水印自动存为模板</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
-        <div class="field"><label data-i18n="lbl_vlm_url">API 地址</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
+        <label class="chk"><span data-i18n="lbl_use_vlm">Detect all overlaid text with VLM</span><input type="checkbox" id="cfgUseVlm" /></label>
+        <label class="chk"><span data-i18n="lbl_vlm_verify">Post-inpaint VLM verification</span><input type="checkbox" id="cfgVlmVerify" /></label>
+        <label class="chk"><span data-i18n="lbl_vlm_save_st">Auto-save clean VLM hits as stamps</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
+        <div class="field"><label data-i18n="lbl_vlm_url">API URL</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_vlm_model">模型名</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
-          <div class="field"><label data-i18n="lbl_vlm_pad">框外扩 (px)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_model">Model</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_pad">Box pad (px)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
         </div>
         <div class="drawer" id="vlmAdvDrawer">
           <div class="grid2">
             <div class="field">
-              <label data-i18n="lbl_think_mode">思考模式</label>
+              <label data-i18n="lbl_think_mode">Thinking mode</label>
               <select id="cfgVlmThinkMode">
-                <option value="auto">auto (跟随服务)</option>
-                <option value="off">off (关闭思考)</option>
-                <option value="on">on (开启思考)</option>
+                <option value="auto" data-i18n="opt_think_auto">auto (server default)</option>
+                <option value="off" data-i18n="opt_think_off">off (disable)</option>
+                <option value="on" data-i18n="opt_think_on">on (enable)</option>
               </select>
             </div>
-            <div class="field"><label data-i18n="lbl_think_budget">Think Budget (-1默认)</label><input type="number" id="cfgVlmThinkBudget" value="-1" min="-1" step="128" /></div>
+            <div class="field"><label data-i18n="lbl_think_budget">Think Budget (-1 auto)</label><input type="number" id="cfgVlmThinkBudget" value="-1" min="-1" step="128" /></div>
           </div>
           <div class="grid2">
             <div class="field"><label data-i18n="lbl_max_tokens">Max Tokens</label><input type="number" id="cfgVlmMaxTokens" value="1024" min="128" step="128" /></div>
             <div class="field"><label data-i18n="lbl_temp">Temperature</label><input type="number" id="cfgVlmTemp" value="0.0" min="0" max="2" step="0.1" /></div>
           </div>
           <div class="grid2">
-            <div class="field"><label data-i18n="lbl_max_side">整图最长边 (0=原图)</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
-            <div class="field"><label data-i18n="lbl_timeout">超时 (s)</label><input type="number" id="cfgVlmTimeout" value="60" min="5" step="5" /></div>
+            <div class="field"><label data-i18n="lbl_max_side">Max side (0=orig)</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
+            <div class="field"><label data-i18n="lbl_timeout">Timeout (s)</label><input type="number" id="cfgVlmTimeout" value="60" min="5" step="5" /></div>
           </div>
           <div class="field">
-            <label data-i18n="lbl_img_fmt">发送图像编码格式</label>
+            <label data-i18n="lbl_img_fmt">Image encoding</label>
             <select id="cfgVlmImgFmt">
-              <option value="jpg:90">JPEG 90 (默认推荐)</option>
-              <option value="jpg:95">JPEG 95 (高质量)</option>
-              <option value="png:100">PNG (无损)</option>
+              <option value="jpg:90" data-i18n="opt_fmt_jpg90">JPEG 90 (default)</option>
+              <option value="jpg:95" data-i18n="opt_fmt_jpg95">JPEG 95 (high quality)</option>
+              <option value="png:100" data-i18n="opt_fmt_png">PNG (lossless)</option>
             </select>
           </div>
           <div class="field">
-            <label data-i18n="lbl_extra_json">附加 JSON 参数（可选）</label>
+            <label data-i18n="lbl_extra_json">Extra JSON payload (optional)</label>
             <textarea id="cfgVlmExtra" placeholder='{"top_p": 0.9}'></textarea>
           </div>
         </div>
@@ -1630,18 +1630,18 @@ BATCH_HTML = r"""<!DOCTYPE html>
 
     <main class="main">
       <div class="stats-row">
-        <div class="stat-box"><div class="k" data-i18n="stat_done">总计 / 已完成</div><div class="v" id="stDone">0 / 0</div></div>
-        <div class="stat-box ok"><div class="k" data-i18n="stat_ok">成功修复</div><div class="v" id="stOk">0</div></div>
-        <div class="stat-box vlm"><div class="k" data-i18n="stat_vlm">VLM 兜底</div><div class="v" id="stVlm">0</div></div>
-        <div class="stat-box um"><div class="k" data-i18n="stat_um">未匹配</div><div class="v" id="stUm">0</div></div>
-        <div class="stat-box rv"><div class="k" data-i18n="stat_rv">待复核</div><div class="v" id="stRv">0</div></div>
-        <div class="stat-box"><div class="k" data-i18n="stat_time">耗时 / 剩余</div><div class="v" id="stTime" style="font-size:15px;margin-top:6px">0s</div></div>
+        <div class="stat-box"><div class="k" data-i18n="stat_done">Total / Done</div><div class="v" id="stDone">0 / 0</div></div>
+        <div class="stat-box ok"><div class="k" data-i18n="stat_ok">Repaired</div><div class="v" id="stOk">0</div></div>
+        <div class="stat-box vlm"><div class="k" data-i18n="stat_vlm">VLM Fallback</div><div class="v" id="stVlm">0</div></div>
+        <div class="stat-box um"><div class="k" data-i18n="stat_um">Unmatched</div><div class="v" id="stUm">0</div></div>
+        <div class="stat-box rv"><div class="k" data-i18n="stat_rv">Needs Review</div><div class="v" id="stRv">0</div></div>
+        <div class="stat-box"><div class="k" data-i18n="stat_time">Elapsed / ETA</div><div class="v" id="stTime" style="font-size:15px;margin-top:6px">0s</div></div>
       </div>
 
       <div class="progress-card">
         <div class="prog-head">
           <b id="progPct">0%</b>
-          <span class="prog-file" id="progFile">等待启动...</span>
+          <span class="prog-file" id="progFile">Ready...</span>
         </div>
         <div class="bar-bg"><div class="bar-fill" id="progBar"></div></div>
         <div class="pills" id="tplPills"></div>
@@ -1650,18 +1650,18 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <div class="workspace">
         <div class="gallery-card">
           <div class="gal-head">
-            <button class="tab active" data-tab="all"><span data-i18n="tab_all">全部</span> <span class="tab-cnt" id="cntAll">0</span></button>
-            <button class="tab" data-tab="ok"><span data-i18n="tab_ok">模板命中</span> <span class="tab-cnt" id="cntOk">0</span></button>
+            <button class="tab active" data-tab="all"><span data-i18n="tab_all">All</span> <span class="tab-cnt" id="cntAll">0</span></button>
+            <button class="tab" data-tab="ok"><span data-i18n="tab_ok">Template</span> <span class="tab-cnt" id="cntOk">0</span></button>
             <button class="tab" data-tab="vlm"><span data-i18n="tab_vlm">VLM</span> <span class="tab-cnt" id="cntVlm">0</span></button>
-            <button class="tab" data-tab="unmatched"><span data-i18n="tab_um">未匹配</span> <span class="tab-cnt" id="cntUm">0</span></button>
-            <button class="tab" data-tab="review"><span data-i18n="tab_rv">待复核</span> <span class="tab-cnt" id="cntRv">0</span></button>
-            <button class="tab" data-tab="skipped"><span data-i18n="tab_skip">跳过</span> <span class="tab-cnt" id="cntSkip">0</span></button>
+            <button class="tab" data-tab="unmatched"><span data-i18n="tab_um">Unmatched</span> <span class="tab-cnt" id="cntUm">0</span></button>
+            <button class="tab" data-tab="review"><span data-i18n="tab_rv">Review</span> <span class="tab-cnt" id="cntRv">0</span></button>
+            <button class="tab" data-tab="skipped"><span data-i18n="tab_skip">Skipped</span> <span class="tab-cnt" id="cntSkip">0</span></button>
             <div class="spacer"></div>
-            <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip">点击卡片对比原图 / 成品 / 调试框</span>
+            <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip">Click any card to compare before / after / debug</span>
           </div>
           <div class="gal-grid" id="galGrid"></div>
         </div>
-        <div class="log-card" id="logBox">就绪。</div>
+        <div class="log-card" id="logBox">Ready.</div>
       </div>
     </main>
   </div>
@@ -1677,17 +1677,17 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <span class="m-badge" id="mBadge">-</span>
     <span class="pill" id="mInfo">-</span>
     <div class="spacer"></div>
-    <button class="btn sm danger" id="mRestore" data-i18n="btn_restore">恢复原图</button>
-    <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix">送去补刀 →</button>
-    <button class="btn sm active" data-view="compare" data-i18n="view_cmp">分屏对比</button>
-    <button class="btn sm" data-view="output" data-i18n="view_out">成品</button>
-    <button class="btn sm" data-view="input" data-i18n="view_in">原图</button>
-    <button class="btn sm" data-view="debug" data-i18n="view_dbg">调试框图</button>
+    <button class="btn sm danger" id="mRestore" data-i18n="btn_restore">Restore Original</button>
+    <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix">Open in Fix Tool →</button>
+    <button class="btn sm active" data-view="compare" data-i18n="view_cmp">Split</button>
+    <button class="btn sm" data-view="output" data-i18n="view_out">Output</button>
+    <button class="btn sm" data-view="input" data-i18n="view_in">Original</button>
+    <button class="btn sm" data-view="debug" data-i18n="view_dbg">Debug</button>
   </div>
   <div class="modal-body" id="mBodyWrap" style="padding:0">
-    <button class="m-nav-btn prev" id="mPrev" title="Prev (←)">‹</button>
+    <button class="m-nav-btn prev" id="mPrev" data-i18n-title="btn_prev_tip" title="Prev (←)">‹</button>
     <div id="mBody" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:16px;position:relative;overflow:hidden"></div>
-    <button class="m-nav-btn next" id="mNext" title="Next (→)">›</button>
+    <button class="m-nav-btn next" id="mNext" data-i18n-title="btn_next_tip" title="Next (→)">›</button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -1706,7 +1706,9 @@ const I18N = {
     lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 output/_unmatched.txt",
     lbl_disc_crops: "保存裁块到 debug/", lbl_disc_center: "未命中时加扫中心", btn_disc_start: "开始 VLM 自动发现模板",
     sec_params: "匹配与修补参数", lbl_mode: "修补模式", lbl_cleanup: "修补后端",
-    lbl_lama_dev: "LaMa 计算设备", opt_dev_auto: "auto (自动优先显卡)", opt_dev_cuda: "cuda (加载到显存 GPU)", opt_dev_cpu: "cpu (仅内存 / CPU)",
+    opt_mode_inpaint: "inpaint (推荐)", opt_mode_auto: "auto (逆混合优先)",
+    opt_clean_lama: "LaMa (推荐)", opt_clean_telea: "Telea (快速)", opt_clean_none: "none (仅检测)",
+    lbl_lama_dev: "LaMa 计算设备", opt_dev_auto: "auto (自动优先显卡)", opt_dev_cuda: "cuda:0 (加载到显存 GPU)", opt_dev_cpu: "cpu (仅内存 / CPU)",
     lbl_min_s: "最小缩放", lbl_max_s: "最大缩放", lbl_ang: "角度半宽",
     lbl_thr: "NCC 阈值", lbl_edge_thr: "边缘阈值", lbl_dilate: "掩膜膨胀",
     lbl_mask_thr: "掩膜阈值", lbl_close_k: "闭运算 (-1自动)",
@@ -1719,14 +1721,18 @@ const I18N = {
     lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
     lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_pad: "框外扩 (px)",
     lbl_think_mode: "思考模式", lbl_think_budget: "Think Budget (-1默认)",
+    opt_think_auto: "auto (跟随服务)", opt_think_off: "off (关闭思考)", opt_think_on: "on (开启思考)",
     lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
-    lbl_max_side: "整图最长边 (0=原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式", lbl_extra_json: "附加 JSON 参数（可选）",
+    lbl_max_side: "整图最长边 (0=原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式",
+    opt_fmt_jpg90: "JPEG 90 (默认推荐)", opt_fmt_jpg95: "JPEG 95 (高质量)", opt_fmt_png: "PNG (无损)",
+    lbl_extra_json: "附加 JSON 参数（可选）",
     stat_done: "总计 / 已完成", stat_ok: "成功修复", stat_vlm: "VLM 兜底", stat_um: "未匹配", stat_rv: "待复核", stat_time: "耗时 / 剩余",
     tab_all: "全部", tab_ok: "模板命中", tab_vlm: "VLM", tab_um: "未匹配", tab_rv: "待复核", tab_skip: "跳过",
     gal_tip: "点击卡片对比原图 / 成品 / 调试框",
     gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
     stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
     btn_send_fix: "送去补刀 →", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
+    btn_del_stamp: "删除", btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
     state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
     prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
     log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
@@ -1745,7 +1751,9 @@ const I18N = {
     lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan _unmatched.txt only",
     lbl_disc_crops: "Save crops to debug/", lbl_disc_center: "Scan center fallback", btn_disc_start: "Run VLM Auto-Discovery",
     sec_params: "Matching & Inpainting", lbl_mode: "Mode", lbl_cleanup: "Backend",
-    lbl_lama_dev: "LaMa Device", opt_dev_auto: "auto (prefer GPU)", opt_dev_cuda: "cuda (GPU VRAM)", opt_dev_cpu: "cpu (RAM / CPU only)",
+    opt_mode_inpaint: "inpaint (recommended)", opt_mode_auto: "auto (unblend first)",
+    opt_clean_lama: "LaMa (recommended)", opt_clean_telea: "Telea (fast)", opt_clean_none: "none (detect only)",
+    lbl_lama_dev: "LaMa Device", opt_dev_auto: "auto (prefer GPU)", opt_dev_cuda: "cuda:0 (GPU VRAM)", opt_dev_cpu: "cpu (RAM / CPU only)",
     lbl_min_s: "Min scale", lbl_max_s: "Max scale", lbl_ang: "Angle ±°",
     lbl_thr: "NCC thresh", lbl_edge_thr: "Edge thresh", lbl_dilate: "Dilate",
     lbl_mask_thr: "Mask thresh", lbl_close_k: "Close (-1 auto)",
@@ -1758,14 +1766,18 @@ const I18N = {
     lbl_use_vlm: "Detect all overlaid text with VLM", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
     lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_pad: "Box pad (px)",
     lbl_think_mode: "Thinking mode", lbl_think_budget: "Think Budget (-1 auto)",
+    opt_think_auto: "auto (server default)", opt_think_off: "off (disable)", opt_think_on: "on (enable)",
     lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
-    lbl_max_side: "Max side (0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding", lbl_extra_json: "Extra JSON payload (optional)",
+    lbl_max_side: "Max side (0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding",
+    opt_fmt_jpg90: "JPEG 90 (default)", opt_fmt_jpg95: "JPEG 95 (high quality)", opt_fmt_png: "PNG (lossless)",
+    lbl_extra_json: "Extra JSON payload (optional)",
     stat_done: "Total / Done", stat_ok: "Repaired", stat_vlm: "VLM Fallback", stat_um: "Unmatched", stat_rv: "Needs Review", stat_time: "Elapsed / ETA",
     tab_all: "All", tab_ok: "Template", tab_vlm: "VLM", tab_um: "Unmatched", tab_rv: "Review", tab_skip: "Skipped",
     gal_tip: "Click any card to compare before / after / debug",
     gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
     stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
     btn_send_fix: "Open in Fix Tool →", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
+    btn_del_stamp: "Delete", btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
     state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
     prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
     log_ready: "Ready. Adjust settings on the left and click Start Batch.",
@@ -1777,7 +1789,7 @@ const I18N = {
   },
 };
 
-let lang = localStorage.getItem("wm_lang") || "zh";
+let lang = localStorage.getItem("wm_lang") || "en";
 let tab = "all";
 let allResults = [];
 let filteredResults = [];
@@ -1796,7 +1808,7 @@ let lastRuntime = null;
 let lastDevSig = "";
 let pollTimer = null;
 
-function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
+function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key; }
 
 function applyLang() {
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
@@ -1809,6 +1821,7 @@ function applyLang() {
   if (lastRuntime) renderRuntime(lastRuntime, true);
   renderStamps(lastStamps);
   renderGallery();
+  if (modalIdx >= 0) renderModal();
   if (fixLoaded) {
     try { $("fixFrame").contentWindow.postMessage({ type: "fix_set_lang", lang }, "*"); } catch {}
   }
@@ -1990,7 +2003,7 @@ function renderStamps(stamps) {
     d.className = "st-item";
     d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%`;
     d.innerHTML = `
-      <button class="st-del" title="Delete">×</button>
+      <button class="st-del" title="${t("btn_del_stamp")}">×</button>
       ${st.thumb ? `<img src="${st.thumb}" />` : '<div style="height:50px"></div>'}
       <div class="st-name">${st.name}</div>
       <div class="st-sub">${modeTxt} · ${(st.fill*100).toFixed(1)}%</div>`;
@@ -2131,19 +2144,19 @@ function renderModal() {
   const stage = $("mStage");
   applyModalTransform();
 
-  // 点击周围空白区域关闭预览（拖拽后松开不误关）
+  // Click empty backdrop to close preview (avoid closing after drag-panning)
   body.onclick = (e) => {
     if (mDidPan) { mDidPan = false; return; }
     if (e.target === body) closeModal();
   };
 
-  // 双击复位缩放
+  // Double-click to reset zoom
   stage.ondblclick = (e) => {
     e.stopPropagation();
     resetModalView();
   };
 
-  // 滚轮围绕当前位置平滑缩放 (0.5x ~ 8x)
+  // Smooth mouse-wheel zoom around cursor (0.5x - 8x)
   body.onwheel = (e) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.15 : (1 / 1.15);
@@ -2159,7 +2172,7 @@ function renderModal() {
     applyModalTransform();
   };
 
-  // 鼠标左键拖拽平移
+  // Left-drag to pan
   stage.onmousedown = (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -2192,7 +2205,7 @@ function renderModal() {
     if (cw) cw.classList.remove("dragging");
   };
 
-  // 分屏对比：分界线直接跟随鼠标光标移动（无需按住拖拽）
+  // Split compare: divider tracks cursor movement directly (no drag needed)
   const wrap = $("cmpWrap");
   if (wrap) {
     const setPos = (clientX) => {
@@ -2584,7 +2597,7 @@ window.addEventListener("message", (e) => {
   $("dirOutput").value = d.dirs.output;
   $("dirDebug").value = d.dirs.debug;
   $("dirStamps").value = d.dirs.stamps;
-  // 服务端磁盘配置 .workbench_config.json 优先，跨浏览器/换端口不丢失
+  // Server-side .workbench_config.json takes priority across browsers/ports
   if (d.prefs && Object.keys(d.prefs).length > 0) {
     applyPrefs(d.prefs);
     localStorage.setItem("wm_batch_prefs", JSON.stringify(collectPrefs()));

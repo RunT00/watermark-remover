@@ -1127,7 +1127,7 @@ class WorkbenchState:
 # ---------------------------------------------------------------------------
 
 WEB_HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1242,34 +1242,34 @@ WEB_HTML = r"""<!DOCTYPE html>
   <header class="topbar">
     <div class="brand">Watermark <span>Click-Fix</span></div>
     <div class="tool-group">
-      <button class="btn tool active" data-tool="stamp" title="左键盖章对齐修补 (1)"><span data-i18n="t_stamp">盖章</span> <span class="kbd">1</span></button>
-      <button class="btn tool" data-tool="brush" title="自由圆笔刷涂抹 (2)"><span data-i18n="t_brush">笔刷</span> <span class="kbd">2</span></button>
-      <button class="btn tool" data-tool="rect" title="矩形框选修补 (3)"><span data-i18n="t_rect">矩形</span> <span class="kbd">3</span></button>
-      <button class="btn tool" data-tool="pan" title="抓手平移画布 (4 / 空格)"><span data-i18n="t_pan">抓手</span> <span class="kbd">4</span></button>
+      <button class="btn tool active" data-tool="stamp" data-i18n-title="tip_stamp" title="Left-click to stamp & repair (1)"><span data-i18n="t_stamp">Stamp</span> <span class="kbd">1</span></button>
+      <button class="btn tool" data-tool="brush" data-i18n-title="tip_brush" title="Freehand round brush (2)"><span data-i18n="t_brush">Brush</span> <span class="kbd">2</span></button>
+      <button class="btn tool" data-tool="rect" data-i18n-title="tip_rect" title="Rectangle box repair (3)"><span data-i18n="t_rect">Rect</span> <span class="kbd">3</span></button>
+      <button class="btn tool" data-tool="pan" data-i18n-title="tip_pan" title="Pan canvas (4 / Space)"><span data-i18n="t_pan">Pan</span> <span class="kbd">4</span></button>
     </div>
     <div class="sep"></div>
-    <button class="btn" id="btnUndo" title="撤销 (Z)"><span data-i18n="undo">撤销</span> <span class="kbd">Z</span></button>
-    <button class="btn" id="btnRedo" title="重做 (Y)"><span data-i18n="redo">重做</span> <span class="kbd">Y</span></button>
-    <button class="btn" id="btnReset" title="重置到打开时状态 (R)" data-i18n="reset">重置</button>
+    <button class="btn" id="btnUndo" data-i18n-title="tip_undo" title="Undo (Z)"><span data-i18n="undo">Undo</span> <span class="kbd">Z</span></button>
+    <button class="btn" id="btnRedo" data-i18n-title="tip_redo" title="Redo (Y)"><span data-i18n="redo">Redo</span> <span class="kbd">Y</span></button>
+    <button class="btn" id="btnReset" data-i18n-title="tip_reset" title="Reset to initial state (R)" data-i18n="reset">Reset</button>
     <div class="sep"></div>
-    <button class="btn" id="btnCompare" title="点击切换分屏对比，或按住 \ 查看原图"><span data-i18n="cmp">原图对比</span> <span class="kbd">\</span></button>
-    <button class="btn" id="btnFit" title="重置缩放居中 (0)" data-i18n="fit">适应窗口</button>
+    <button class="btn" id="btnCompare" data-i18n-title="tip_cmp" title="Toggle split compare, or hold \ to peek original"><span data-i18n="cmp">Split</span> <span class="kbd">\</span></button>
+    <button class="btn" id="btnFit" data-i18n-title="tip_fit" title="Fit image to window (0)" data-i18n="fit">Fit</button>
     <div class="spacer"></div>
-    <button class="btn" id="btnFixLang" style="min-width:50px;justify-content:center" title="Switch language / 切换语言">EN</button>
+    <button class="btn" id="btnFixLang" style="min-width:50px;justify-content:center" title="Switch language / 切换语言">中文</button>
     <span class="badge" id="backendBadge">lama</span>
-    <span class="badge" id="saveModeBadge">原地覆盖</span>
-    <span class="badge dirty" id="dirtyBadge" style="display:none">未保存</span>
-    <button class="btn" id="btnSave" title="保存当前图 (S)"><span data-i18n="save">保存</span> <span class="kbd">S</span></button>
-    <button class="btn ok" id="btnSaveNext" title="保存并下一张 (Enter)"><span data-i18n="save_next">保存并下一张</span> <span class="kbd">Enter</span></button>
+    <span class="badge" id="saveModeBadge">Overwrite in place</span>
+    <span class="badge dirty" id="dirtyBadge" style="display:none" data-i18n="tag_dirty">Dirty</span>
+    <button class="btn" id="btnSave" data-i18n-title="tip_save" title="Save current image (S)"><span data-i18n="save">Save</span> <span class="kbd">S</span></button>
+    <button class="btn ok" id="btnSaveNext" data-i18n-title="tip_save_next" title="Save and next image (Enter)"><span data-i18n="save_next">Save &amp; Next</span> <span class="kbd">Enter</span></button>
   </header>
 
   <aside class="sidebar-left">
     <div class="side-head">
-      <input class="search" id="searchInput" type="text" data-i18n-ph="search_ph" placeholder="搜索文件名..." />
+      <input class="search" id="searchInput" type="text" data-i18n-ph="search_ph" placeholder="Search files..." />
       <div class="filter-tabs" id="filterTabs">
-        <button class="active" data-filter="all" data-i18n="f_all">全部</button>
-        <button data-filter="dirty" data-i18n="f_dirty">未保存</button>
-        <button data-filter="unmatched" id="tabUnmatched" data-i18n="f_um">未匹配</button>
+        <button class="active" data-filter="all" data-i18n="f_all">All</button>
+        <button data-filter="dirty" data-i18n="f_dirty">Dirty</button>
+        <button data-filter="unmatched" id="tabUnmatched" data-i18n="f_um">Unmatched</button>
       </div>
     </div>
     <div class="img-list" id="imgList"></div>
@@ -1277,85 +1277,85 @@ WEB_HTML = r"""<!DOCTYPE html>
 
   <main class="viewport" id="viewport">
     <canvas id="canvas"></canvas>
-    <div class="compare-label" id="compareLabel">原图预览（松开 \ 返回）</div>
-    <div class="busy-overlay" id="busy"><div class="busy-pill"><div class="spinner"></div><span id="busyText">正在修补...</span></div></div>
+    <div class="compare-label" id="compareLabel" data-i18n="cmp_hold">Original (release \ to return)</div>
+    <div class="busy-overlay" id="busy"><div class="busy-pill"><div class="spinner"></div><span id="busyText">Inpainting...</span></div></div>
     <div class="toast" id="toast"></div>
   </main>
 
   <aside class="sidebar-right">
     <div class="card">
       <div class="card-title">
-        <span data-i18n="sec_stamps">水印模板</span>
+        <span data-i18n="sec_stamps">Templates</span>
         <span style="display:flex;gap:4px;align-items:center">
-          <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" title="在图上拉框提取新水印并保存到 stamps/" data-i18n="crop_stamp">+ 框选存模板</button>
+          <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" data-i18n-title="tip_crop_stamp" title="Drag a box on the image to extract a new watermark into stamps/" data-i18n="crop_stamp">+ Crop Stamp</button>
           <span style="color:#6d7588;font-size:10px">[ / ]</span>
         </span>
       </div>
       <div class="stamp-grid" id="stampGrid"></div>
-      <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">自动匹配尺寸 / 角度</span> <span class="kbd">F</span></button>
+      <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">Auto-fit Scale / Angle</span> <span class="kbd">F</span></button>
     </div>
 
     <div class="card">
-      <div class="card-title" data-i18n="sec_params">模板与掩膜参数</div>
+      <div class="card-title" data-i18n="sec_params">Stamp &amp; Mask</div>
       <div>
-        <div class="row"><label data-i18n="l_scale">缩放倍率</label><span class="val" id="valScale">1.00×</span></div>
+        <div class="row"><label data-i18n="l_scale">Scale</label><span class="val" id="valScale">1.00×</span></div>
         <input type="range" id="rngScale" min="0.15" max="4.0" step="0.01" value="1.0" />
       </div>
       <div>
-        <div class="row"><label data-i18n="l_angle">旋转角度</label><span class="val" id="valAngle">0.0°</span></div>
+        <div class="row"><label data-i18n="l_angle">Rotation</label><span class="val" id="valAngle">0.0°</span></div>
         <input type="range" id="rngAngle" min="-45" max="45" step="0.5" value="0" />
       </div>
       <div>
-        <div class="row"><label data-i18n="l_dilate">外扩像素 (Dilate)</label><span class="val" id="valDilate">3 px</span></div>
+        <div class="row"><label data-i18n="l_dilate">Dilate</label><span class="val" id="valDilate">3 px</span></div>
         <input type="range" id="rngDilate" min="0" max="6" step="1" value="3" />
       </div>
       <div>
-        <div class="row"><label data-i18n="l_brush">画笔半径</label><span class="val" id="valBrush">12 px</span></div>
+        <div class="row"><label data-i18n="l_brush">Brush radius</label><span class="val" id="valBrush">12 px</span></div>
         <input type="range" id="rngBrush" min="3" max="80" step="1" value="12" />
       </div>
-      <label class="toggle-row"><span><span data-i18n="l_close">闭运算弥合细缝</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
-      <label class="toggle-row"><span><span data-i18n="l_snap">点击自动吸附 (Auto-Snap)</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
+      <label class="toggle-row"><span><span data-i18n="l_close">Morph close gaps</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
+      <label class="toggle-row"><span><span data-i18n="l_snap">Auto-snap on click</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
     </div>
 
     <div class="card">
-      <div class="card-title" data-i18n="sec_mode">修补模式</div>
-      <label class="toggle-row"><span><span data-i18n="l_queue">队列模式 (攒多处一次修)</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
-      <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">执行队列修补</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
-      <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">清空待修蒙版</button>
+      <div class="card-title" data-i18n="sec_mode">Repair Mode</div>
+      <label class="toggle-row"><span><span data-i18n="l_queue">Queue mode (batch mask)</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
+      <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">Apply Queue</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
+      <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">Clear Mask</button>
     </div>
 
     <div class="card">
-      <div class="card-title" data-i18n="sec_nav">导航与操作</div>
+      <div class="card-title" data-i18n="sec_nav">Navigation</div>
       <div class="btn-row">
-        <button class="btn" id="btnPrev">← <span data-i18n="prev">上一张</span> <span class="kbd">P</span></button>
-        <button class="btn" id="btnNext"><span data-i18n="next">下一张</span> <span class="kbd">N</span> →</button>
+        <button class="btn" id="btnPrev">← <span data-i18n="prev">Prev</span> <span class="kbd">P</span></button>
+        <button class="btn" id="btnNext"><span data-i18n="next">Next</span> <span class="kbd">N</span> →</button>
       </div>
       <div class="btn-row-3">
-        <button class="btn" id="btnZoomOut" data-i18n="z_out">缩小</button>
+        <button class="btn" id="btnZoomOut" data-i18n="z_out">Zoom -</button>
         <button class="btn" id="btnZoom1">100%</button>
-        <button class="btn" id="btnZoomIn" data-i18n="z_in">放大</button>
+        <button class="btn" id="btnZoomIn" data-i18n="z_in">Zoom +</button>
       </div>
-      <button class="btn" id="btnShutdown" style="color:#f87171; border-color:#4c1d1d;" data-i18n="shutdown">退出本地服务</button>
+      <button class="btn" id="btnShutdown" style="color:#f87171; border-color:#4c1d1d;" data-i18n="shutdown">Stop Server</button>
     </div>
 
-    <div class="card hints">
-      <b>快捷键速查：</b><br/>
-      • 滚轮：缩放画面（<span class="kbd">Alt</span>+滚轮缩放模板，<span class="kbd">Shift</span>+滚轮调笔刷）<br/>
-      • 中键拖拽 / 按住 <span class="kbd">Space</span>：平移画布<br/>
-      • 盖章模式下<b>右键拖拽</b>：直接涂抹/框选<br/>
-      • 模板可自由拖出灰框外对齐边缘截断水印<br/>
-      • <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转 1°（加 Shift 旋转 5°）<br/>
-      • 按住 <span class="kbd">\</span> 看原图；点击「原图对比」切换分屏滑块
+    <div class="card hints" id="hintsCard" data-i18n-html="hints_html">
+      <b>Shortcuts:</b><br/>
+      • Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>
+      • Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>
+      • Stamp mode <b>right-drag</b>: quick brush/rect<br/>
+      • Stamps can extend outside the frame for clipped edge watermarks<br/>
+      • <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>
+      • Hold <span class="kbd">\</span> to peek original; click Split for slider compare
     </div>
   </aside>
 
   <footer class="statusbar">
-    <span>图片: <b id="stFile">-</b></span>
-    <span>尺寸: <b id="stDim">-</b></span>
-    <span>坐标: <b id="stCoord">-</b></span>
-    <span>视图: <b id="stZoom">100%</b></span>
+    <span><span data-i18n="st_file">Image</span>: <b id="stFile">-</b></span>
+    <span><span data-i18n="st_dim">Size</span>: <b id="stDim">-</b></span>
+    <span><span data-i18n="st_coord">Cursor</span>: <b id="stCoord">-</b></span>
+    <span><span data-i18n="st_zoom">Zoom</span>: <b id="stZoom">100%</b></span>
     <span style="flex:1"></span>
-    <span id="stMsg">就绪</span>
+    <span id="stMsg">Ready</span>
   </footer>
 </div>
 
@@ -1372,35 +1372,106 @@ if (API_BASE) {
 const FIX_I18N = {
   zh: {
     t_stamp: "盖章", t_brush: "笔刷", t_rect: "矩形", t_pan: "抓手",
+    tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_rect: "矩形框选修补 (3)", tip_pan: "抓手平移画布 (4 / 空格)",
     undo: "撤销", redo: "重做", reset: "重置", cmp: "原图对比", fit: "适应窗口",
-    save: "保存", save_next: "保存并下一张", search_ph: "搜索文件名...",
+    tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "重置到打开时状态 (R)", tip_cmp: "点击切换分屏对比，或按住 \\ 查看原图", tip_fit: "重置缩放居中 (0)",
+    save: "保存", save_next: "保存并下一张", tip_save: "保存当前图 (S)", tip_save_next: "保存并下一张 (Enter)", search_ph: "搜索文件名...",
     f_all: "全部", f_dirty: "未保存", f_um: "未匹配",
-    sec_stamps: "水印模板", crop_stamp: "+ 框选存模板", auto_fit: "自动匹配尺寸 / 角度",
+    tag_saved: "已保存", tag_dirty: "未保存", tag_um: "未匹配",
+    save_copy: "另存 *_fixed.png", save_override: "保存至 -o 目录", save_inplace: "原地覆盖",
+    cmp_hold: "原图预览（松开 \\ 返回）", cmp_orig: "原图", cmp_fixed: "修复后",
+    sec_stamps: "水印模板", crop_stamp: "+ 框选存模板", tip_crop_stamp: "在图上拉框提取新水印并保存到 stamps/", auto_fit: "自动匹配尺寸 / 角度",
     sec_params: "模板与掩膜参数", l_scale: "缩放倍率", l_angle: "旋转角度", l_dilate: "外扩像素 (Dilate)", l_brush: "画笔半径",
     l_close: "闭运算弥合细缝", l_snap: "点击自动吸附 (Auto-Snap)",
     sec_mode: "修补模式", l_queue: "队列模式 (攒多处一次修)", flush: "执行队列修补", clear_q: "清空待修蒙版",
     sec_nav: "导航与操作", prev: "上一张", next: "下一张", z_out: "缩小", z_in: "放大", shutdown: "退出本地服务",
+    st_file: "图片", st_dim: "尺寸", st_coord: "坐标", st_zoom: "视图",
+    hints_html: `<b>快捷键速查：</b><br/>• 滚轮：缩放画面（<span class="kbd">Alt</span>+滚轮缩放模板，<span class="kbd">Shift</span>+滚轮调笔刷）<br/>• 中键拖拽 / 按住 <span class="kbd">Space</span>：平移画布<br/>• 盖章模式下<b>右键拖拽</b>：直接涂抹/框选<br/>• 模板可自由拖出灰框外对齐边缘截断水印<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转 1°（加 Shift 旋转 5°）<br/>• 按住 <span class="kbd">\\</span> 看原图；点击「原图对比」切换分屏滑块`,
+    busy_repair: "正在修补...", busy_load: "加载图片...", busy_autofit: "自动匹配尺寸与角度...",
+    busy_stamp: "盖章修补中...", busy_save: "保存中...", busy_crop: "提取水印模板...",
+    lbl_fill: "占比", lbl_stamp: "模板", lbl_queue_batch: "队列批量", lbl_rect: "矩形框", lbl_brush: "画笔",
+    confirm_switch: "当前图片还有未保存改动，确定直接切换吗？",
+    st_opened: "已打开", msg_load_fail: "加载失败: ",
+    msg_fit_ok: "匹配成功", msg_fit_low: "得分偏低", msg_fit_hint: "，请手动微调",
+    msg_repaired: "已修补", msg_repair_fail: "修补失败: ", msg_queue_empty: "队列为空",
+    lbl_snap: "吸附", msg_queued: "已加入队列", msg_stamp_done: "修补完成", msg_stamp_fail: "盖章失败: ",
+    msg_cleared_q: "已清空待修蒙版", msg_undo_left: "已撤销（剩余", msg_undo_unit: "步）",
+    msg_redo: "已重做", msg_reset: "已重置为打开时原图",
+    msg_saved: "已保存", msg_save_fail: "保存失败",
+    prompt_stamp_name: "输入新模板名称（将提取为透明 PNG 并存入 stamps/）：",
+    msg_crop_fail: "提取失败", msg_save_stamp_fail: "保存模板失败: ",
+    msg_queue_on: "已开启队列模式 (按 Space 执行)", msg_queue_off: "已切换为即时修补模式",
+    msg_crop_mode: "框选模式：在图上拖拉矩形框住新水印，松开即可提取并存入 stamps/",
+    confirm_shutdown: "确定停止本地工作台服务吗？（未保存的改动会丢失）",
+    msg_shutdown_done: "服务已关闭，可以关闭本标签页。",
+    st_ready: "就绪：左键盖章 · 右键刷涂 · Space 平移 · 滚轮缩放",
+    st_empty: "目录暂无图片，请先运行批处理或点顶部刷新",
+    msg_not_found_fix: "在补刀列表中未找到该图片，请点顶部刷新",
   },
   en: {
     t_stamp: "Stamp", t_brush: "Brush", t_rect: "Rect", t_pan: "Pan",
+    tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_rect: "Rectangle box repair (3)", tip_pan: "Pan canvas (4 / Space)",
     undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
-    save: "Save", save_next: "Save & Next", search_ph: "Search files...",
+    tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to initial state (R)", tip_cmp: "Toggle split compare, or hold \\ to peek original", tip_fit: "Fit image to window (0)",
+    save: "Save", save_next: "Save & Next", tip_save: "Save current image (S)", tip_save_next: "Save and next image (Enter)", search_ph: "Search files...",
     f_all: "All", f_dirty: "Dirty", f_um: "Unmatched",
-    sec_stamps: "Templates", crop_stamp: "+ Crop Stamp", auto_fit: "Auto-fit Scale / Angle",
+    tag_saved: "Saved", tag_dirty: "Dirty", tag_um: "Unmatched",
+    save_copy: "Save *_fixed.png", save_override: "Save to -o dir", save_inplace: "Overwrite in place",
+    cmp_hold: "Original (release \\ to return)", cmp_orig: "Original", cmp_fixed: "Fixed",
+    sec_stamps: "Templates", crop_stamp: "+ Crop Stamp", tip_crop_stamp: "Drag a box on the image to extract a new watermark into stamps/", auto_fit: "Auto-fit Scale / Angle",
     sec_params: "Stamp & Mask", l_scale: "Scale", l_angle: "Rotation", l_dilate: "Dilate", l_brush: "Brush radius",
     l_close: "Morph close gaps", l_snap: "Auto-snap on click",
     sec_mode: "Repair Mode", l_queue: "Queue mode (batch mask)", flush: "Apply Queue", clear_q: "Clear Mask",
     sec_nav: "Navigation", prev: "Prev", next: "Next", z_out: "Zoom -", z_in: "Zoom +", shutdown: "Stop Server",
+    st_file: "Image", st_dim: "Size", st_coord: "Cursor", st_zoom: "Zoom",
+    hints_html: `<b>Shortcuts:</b><br/>• Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>• Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>• Stamp mode <b>right-drag</b>: quick brush/rect<br/>• Stamps can extend outside the frame for clipped edge watermarks<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>• Hold <span class="kbd">\\</span> to peek original; click Split for slider compare`,
+    busy_repair: "Inpainting...", busy_load: "Loading image...", busy_autofit: "Auto-fitting scale & angle...",
+    busy_stamp: "Stamp inpainting...", busy_save: "Saving...", busy_crop: "Extracting template...",
+    lbl_fill: "fill", lbl_stamp: "Template", lbl_queue_batch: "Queue", lbl_rect: "Rect", lbl_brush: "Brush",
+    confirm_switch: "Current image has unsaved changes. Switch anyway?",
+    st_opened: "Opened", msg_load_fail: "Load failed: ",
+    msg_fit_ok: "Matched", msg_fit_low: "Low score", msg_fit_hint: "; adjust manually",
+    msg_repaired: "Repaired", msg_repair_fail: "Inpaint failed: ", msg_queue_empty: "Queue is empty",
+    lbl_snap: "Snap", msg_queued: "Queued", msg_stamp_done: "Done", msg_stamp_fail: "Stamp failed: ",
+    msg_cleared_q: "Pending mask cleared", msg_undo_left: "Undone (", msg_undo_unit: " left)",
+    msg_redo: "Redone", msg_reset: "Reset to initial image",
+    msg_saved: "Saved", msg_save_fail: "Save failed",
+    prompt_stamp_name: "New template name (saved as transparent PNG in stamps/):",
+    msg_crop_fail: "Extraction failed", msg_save_stamp_fail: "Failed to save template: ",
+    msg_queue_on: "Queue mode ON (press Space to apply)", msg_queue_off: "Instant repair mode ON",
+    msg_crop_mode: "Crop mode: drag a box over the new watermark to extract & save into stamps/",
+    confirm_shutdown: "Stop the local workbench server? (Unsaved changes will be lost)",
+    msg_shutdown_done: "Server stopped. You can close this tab.",
+    st_ready: "Ready: left-click stamp · right-drag brush · Space pan · wheel zoom",
+    st_empty: "No images found. Run a batch first or click Refresh.",
+    msg_not_found_fix: "Image not found in Fix Tool list. Click Refresh at the top.",
   },
 };
-let fixLang = localStorage.getItem("wm_lang") || "zh";
+let fixLang = localStorage.getItem("wm_lang") || "en";
+function ft(key) { return (FIX_I18N[fixLang] && FIX_I18N[fixLang][key]) || FIX_I18N.en[key] || key; }
+function updateSaveModeBadge() {
+  const sb = document.getElementById("saveModeBadge");
+  if (!sb) return;
+  sb.classList.remove("save-copy");
+  if (state.saveMode === "copy") { sb.textContent = ft("save_copy"); sb.classList.add("save-copy"); }
+  else if (state.saveMode === "override") { sb.textContent = ft("save_override"); sb.classList.add("save-copy"); }
+  else { sb.textContent = ft("save_inplace"); }
+}
 function applyFixLang(nextLang) {
-  fixLang = nextLang === "en" ? "en" : "zh";
-  const dict = FIX_I18N[fixLang];
-  document.querySelectorAll("[data-i18n]").forEach((el) => { if (dict[el.dataset.i18n]) el.textContent = dict[el.dataset.i18n]; });
-  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { if (dict[el.dataset.i18nPh]) el.placeholder = dict[el.dataset.i18nPh]; });
+  fixLang = nextLang === "zh" ? "zh" : "en";
+  document.documentElement.lang = fixLang === "en" ? "en" : "zh-CN";
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = ft(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = ft(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = ft(el.dataset.i18nPh); });
+  document.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = ft(el.dataset.i18nHtml); });
   const lb = document.getElementById("btnFixLang");
   if (lb) lb.textContent = fixLang === "en" ? "中文" : "EN";
+  if (typeof state !== "undefined") {
+    updateSaveModeBadge();
+    renderImageList();
+    renderStamps();
+    if (state.curr) render();
+  }
 }
 const _btnFixLang = document.getElementById("btnFixLang");
 if (_btnFixLang) _btnFixLang.onclick = () => {
@@ -1425,6 +1496,7 @@ const state = {
   brushRadius: 12,
   autoSnap: true,
   queueMode: false,
+  saveMode: "inplace",
   margin: 120,
   zoom: 1.0,
   cx: 0,
@@ -1478,7 +1550,7 @@ function toast(msg, ms = 2200) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), ms);
 }
-function setBusy(on, text = "正在修补...") {
+function setBusy(on, text = ft("busy_repair")) {
   state.busy = on;
   $("busyText").textContent = text;
   $("busy").classList.toggle("show", on);
@@ -1654,11 +1726,15 @@ function render() {
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, vh); ctx.stroke();
     ctx.fillStyle = "rgba(0,0,0,.68)";
-    ctx.fillRect(sx - 54, 12, 46, 20);
-    ctx.fillRect(sx + 8, 12, 46, 20);
-    ctx.fillStyle = "#fff"; ctx.font = "11px sans-serif";
-    ctx.fillText("原图", sx - 42, 26);
-    ctx.fillText("修复后", sx + 14, 26);
+    const lblOrig = ft("cmp_orig"), lblFix = ft("cmp_fixed");
+    ctx.font = "11px sans-serif";
+    const wO = Math.ceil(ctx.measureText(lblOrig).width) + 16;
+    const wF = Math.ceil(ctx.measureText(lblFix).width) + 16;
+    ctx.fillRect(sx - wO - 8, 12, wO, 20);
+    ctx.fillRect(sx + 8, 12, wF, 20);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(lblOrig, sx - wO, 26);
+    ctx.fillText(lblFix, sx + 16, 26);
   }
 
   // Real image border frame
@@ -1753,7 +1829,7 @@ function renderImageList() {
   list.innerHTML = "";
   let unmatchedCount = 0;
   for (const it of state.images) if (it.unmatched) unmatchedCount++;
-  $("tabUnmatched").textContent = unmatchedCount ? `未匹配(${unmatchedCount})` : "未匹配";
+  $("tabUnmatched").textContent = unmatchedCount ? `${ft("f_um")}(${unmatchedCount})` : ft("f_um");
 
   for (const it of state.images) {
     if (state.filter === "dirty" && !it.dirty) continue;
@@ -1766,9 +1842,9 @@ function renderImageList() {
       <div class="img-meta">
         <div class="img-name" title="${it.name}">${it.idx + 1}. ${it.name}</div>
         <div class="img-tags">
-          ${it.saved ? '<span class="tag saved">已保存</span>' : ""}
-          ${it.dirty ? '<span class="tag dirty">未保存</span>' : ""}
-          ${it.unmatched ? '<span class="tag um">未匹配</span>' : ""}
+          ${it.saved ? `<span class="tag saved">${ft("tag_saved")}</span>` : ""}
+          ${it.dirty ? `<span class="tag dirty">${ft("tag_dirty")}</span>` : ""}
+          ${it.unmatched ? `<span class="tag um">${ft("tag_um")}</span>` : ""}
         </div>
       </div>`;
     div.onclick = () => switchImage(it.idx);
@@ -1782,7 +1858,7 @@ function renderStamps() {
   state.stamps.forEach((st, i) => {
     const d = document.createElement("div");
     d.className = "stamp-card" + (i === state.stampIdx ? " active" : "");
-    d.title = `${st.name} (${st.desc}, 占比 ${(st.fill * 100).toFixed(1)}%)`;
+    d.title = `${st.name} (${st.desc}, ${ft("lbl_fill")} ${(st.fill * 100).toFixed(1)}%)`;
     d.innerHTML = `<img src="${st.thumb}" /><span>${st.name}</span>`;
     d.onclick = () => selectStamp(i);
     grid.appendChild(d);
@@ -1794,7 +1870,7 @@ function selectStamp(i) {
   state.stampIdx = (i + state.stamps.length) % state.stamps.length;
   renderStamps();
   scheduleStampMask();
-  updateStatus(`模板: ${state.stamps[state.stampIdx].name}`);
+  updateStatus(`${ft("lbl_stamp")}: ${state.stamps[state.stampIdx].name}`);
 }
 
 function setTool(t) {
@@ -1831,9 +1907,9 @@ async function refreshCurrImages(resetOrig = false) {
 async function switchImage(idx) {
   if (state.busy) return;
   if (state.curr && state.curr.dirty && idx !== state.curr.idx) {
-    if (!confirm("当前图片还有未保存改动，确定直接切换吗？")) return;
+    if (!confirm(ft("confirm_switch"))) return;
   }
-  setBusy(true, "加载图片...");
+  setBusy(true, ft("busy_load"));
   try {
     state.curr = await apiPost("/api/load_image", { idx });
     state.maskCanvas.width = state.curr.w;
@@ -1844,9 +1920,9 @@ async function switchImage(idx) {
     await refreshCurrImages(true);
     fitView();
     syncListItem(state.curr);
-    updateStatus(`已打开 ${state.curr.name}`);
+    updateStatus(`${ft("st_opened")} ${state.curr.name}`);
   } catch (e) {
-    toast("加载失败: " + e.message);
+    toast(ft("msg_load_fail") + e.message);
   } finally {
     setBusy(false);
   }
@@ -1854,7 +1930,7 @@ async function switchImage(idx) {
 
 async function doAutoFit() {
   if (state.busy || !state.curr) return;
-  setBusy(true, "自动匹配尺寸与角度...");
+  setBusy(true, ft("busy_autofit"));
   try {
     const r = await apiPost("/api/auto_fit", { stamp_idx: state.stampIdx });
     if (r.ok) {
@@ -1862,10 +1938,10 @@ async function doAutoFit() {
       state.angle = r.angle;
       syncControls();
       await fetchStampMask();
-      const msg = `匹配成功: scale=${r.scale.toFixed(2)}×, angle=${r.angle >= 0 ? "+" : ""}${r.angle.toFixed(1)}°, NCC=${r.ncc.toFixed(2)}`;
+      const msg = `${ft("msg_fit_ok")}: scale=${r.scale.toFixed(2)}×, angle=${r.angle >= 0 ? "+" : ""}${r.angle.toFixed(1)}°, NCC=${r.ncc.toFixed(2)}`;
       toast(msg); updateStatus(msg);
     } else {
-      toast(`得分偏低 (NCC=${r.ncc.toFixed(2)})，请手动微调`);
+      toast(`${ft("msg_fit_low")} (NCC=${r.ncc.toFixed(2)})${ft("msg_fit_hint")}`);
       updateStatus(`Auto-fit NCC=${r.ncc.toFixed(2)}`);
     }
   } finally {
@@ -1898,16 +1974,16 @@ function drawRectOnMask(tCtx, p1, p2) {
 
 async function applyMaskCanvas(mCanvas, label) {
   if (state.busy || !state.curr) return;
-  setBusy(true, `${label} 修补中...`);
+  setBusy(true, `${label} · ${ft("busy_repair")}`);
   try {
     const b64 = mCanvas.toDataURL("image/png");
     const r = await apiPost("/api/apply_mask", { mask_b64: b64 });
     state.curr = r.state;
     await refreshCurrImages(false);
     syncListItem(state.curr);
-    updateStatus(`已修补 ${r.pixels} px (${r.backend}, ${r.ms}ms)`);
+    updateStatus(`${ft("msg_repaired")} ${r.pixels} px (${r.backend}, ${r.ms}ms)`);
   } catch (e) {
-    toast("修补失败: " + e.message);
+    toast(ft("msg_repair_fail") + e.message);
   } finally {
     setBusy(false);
     render();
@@ -1915,8 +1991,8 @@ async function applyMaskCanvas(mCanvas, label) {
 }
 
 async function flushQueue() {
-  if (!state.hasMask) return toast("队列为空");
-  await applyMaskCanvas(state.maskCanvas, "队列批量");
+  if (!state.hasMask) return toast(ft("msg_queue_empty"));
+  await applyMaskCanvas(state.maskCanvas, ft("lbl_queue_batch"));
   clearPendingMask();
 }
 
@@ -1938,12 +2014,12 @@ async function handleStampClick(ix, iy) {
       updateQueueUI();
       render();
     }
-    const snapTxt = r.snapped ? `吸附(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `click NCC=${r.ncc0}`;
-    updateStatus(`已加入队列 (${r.tx},${r.ty}) · ${snapTxt}`);
+    const snapTxt = r.snapped ? `${ft("lbl_snap")}(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `click NCC=${r.ncc0}`;
+    updateStatus(`${ft("msg_queued")} (${r.tx},${r.ty}) · ${snapTxt}`);
     return;
   }
 
-  setBusy(true, "盖章修补中...");
+  setBusy(true, ft("busy_stamp"));
   try {
     const r = await apiPost("/api/stamp_action", {
       stamp_idx: state.stampIdx, cx: ix, cy: iy,
@@ -1953,10 +2029,10 @@ async function handleStampClick(ix, iy) {
     state.curr = r.state;
     await refreshCurrImages(false);
     syncListItem(state.curr);
-    const snapTxt = r.snapped ? `吸附(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `NCC=${r.ncc0}`;
-    updateStatus(`修补完成 ${r.pixels}px (${r.backend||"-"}, ${r.ms||0}ms) · ${snapTxt}`);
+    const snapTxt = r.snapped ? `${ft("lbl_snap")}(${r.dx>=0?"+":""}${r.dx},${r.dy>=0?"+":""}${r.dy}) NCC ${r.ncc0}→${r.ncc1}` : `NCC=${r.ncc0}`;
+    updateStatus(`${ft("msg_stamp_done")} ${r.pixels}px (${r.backend||"-"}, ${r.ms||0}ms) · ${snapTxt}`);
   } catch (e) {
-    toast("盖章失败: " + e.message);
+    toast(ft("msg_stamp_fail") + e.message);
   } finally {
     setBusy(false);
     render();
@@ -1964,12 +2040,12 @@ async function handleStampClick(ix, iy) {
 }
 
 async function doUndo() {
-  if (state.hasMask) { clearPendingMask(); return toast("已清空待修蒙版"); }
+  if (state.hasMask) { clearPendingMask(); return toast(ft("msg_cleared_q")); }
   if (state.busy || !state.curr || state.curr.undo_count === 0) return;
   state.curr = await apiPost("/api/undo");
   await refreshCurrImages(false);
   syncListItem(state.curr);
-  updateStatus(`已撤销（剩余 ${state.curr.undo_count} 步）`);
+  updateStatus(`${ft("msg_undo_left")}${state.curr.undo_count}${ft("msg_undo_unit")}`);
   render();
 }
 async function doRedo() {
@@ -1977,7 +2053,7 @@ async function doRedo() {
   state.curr = await apiPost("/api/redo");
   await refreshCurrImages(false);
   syncListItem(state.curr);
-  updateStatus("已重做");
+  updateStatus(ft("msg_redo"));
   render();
 }
 async function doReset() {
@@ -1986,12 +2062,12 @@ async function doReset() {
   state.curr = await apiPost("/api/reset");
   await refreshCurrImages(false);
   syncListItem(state.curr);
-  toast("已重置为打开时原图");
+  toast(ft("msg_reset"));
   render();
 }
 async function doSave(nextAfter = false) {
   if (state.busy || !state.curr) return;
-  setBusy(true, "保存中...");
+  setBusy(true, ft("busy_save"));
   let ok = false;
   try {
     const r = await apiPost("/api/save");
@@ -1999,13 +2075,13 @@ async function doSave(nextAfter = false) {
     ok = r.ok;
     syncListItem(state.curr);
     if (ok) {
-      toast(`已保存: ${state.curr.save_name}`);
-      updateStatus(`已保存 ${r.path}`);
+      toast(`${ft("msg_saved")}: ${state.curr.save_name}`);
+      updateStatus(`${ft("msg_saved")} ${r.path}`);
       if (API_BASE && window.parent && window.parent !== window) {
         window.parent.postMessage({ type: "fix_saved", name: state.curr.name }, "*");
       }
     }
-    else toast("保存失败");
+    else toast(ft("msg_save_fail"));
   } finally {
     setBusy(false);
   }
@@ -2112,9 +2188,9 @@ window.addEventListener("mouseup", async () => {
     const x2 = Math.round(Math.max(p1.x, p2.x)), y2 = Math.round(Math.max(p1.y, p2.y));
     if (x2 - x1 >= 16 && y2 - y1 >= 12) {
       const defName = `wm_${Date.now() % 100000}`;
-      const nm = prompt("输入新模板名称（将提取为透明 PNG 并存入 stamps/）：", defName);
+      const nm = prompt(ft("prompt_stamp_name"), defName);
       if (nm !== null) {
-        setBusy(true, "提取水印模板...");
+        setBusy(true, ft("busy_crop"));
         try {
           const r = await apiPost("/api/save_stamp", { name: nm, x1, y1, x2, y2 });
           if (r.ok) {
@@ -2124,15 +2200,17 @@ window.addEventListener("mouseup", async () => {
             renderStamps();
             setTool("stamp");
             await fetchStampMask();
-            toast(`已存模板 ${r.file}（${r.w}x${r.h}, ${(r.fill*100).toFixed(1)}%）并切换为当前盖章`, 3600);
+            toast(fixLang === "en"
+              ? `Saved ${r.file} (${r.w}x${r.h}, ${(r.fill*100).toFixed(1)}%) and selected as active stamp`
+              : `已存模板 ${r.file}（${r.w}x${r.h}, ${(r.fill*100).toFixed(1)}%）并切换为当前盖章`, 3600);
             if (API_BASE && window.parent && window.parent !== window) {
               window.parent.postMessage({ type: "fix_stamp_added", file: r.file }, "*");
             }
           } else {
-            toast(r.error || "提取失败", 3800);
+            toast(r.error || ft("msg_crop_fail"), 3800);
           }
         } catch (e) {
-          toast("保存模板失败: " + e.message, 3400);
+          toast(ft("msg_save_stamp_fail") + e.message, 3400);
         } finally {
           setBusy(false);
         }
@@ -2154,7 +2232,7 @@ window.addEventListener("mouseup", async () => {
     } else {
       state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
       drawRectOnMask(state.tmpCtx, p1, p2);
-      await applyMaskCanvas(state.tmpCanvas, "矩形框");
+      await applyMaskCanvas(state.tmpCanvas, ft("lbl_rect"));
       state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
     }
   } else if (state.drawTool === "brush") {
@@ -2163,7 +2241,7 @@ window.addEventListener("mouseup", async () => {
       updateQueueUI();
       render();
     } else {
-      await applyMaskCanvas(state.tmpCanvas, "画笔");
+      await applyMaskCanvas(state.tmpCanvas, ft("lbl_brush"));
       state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
     }
   }
@@ -2214,7 +2292,7 @@ window.addEventListener("keydown", (e) => {
   else if (k === "a" || k === "A") { state.autoSnap = !state.autoSnap; syncControls(); }
   else if (k === "c" || k === "C") { state.close = !state.close; syncControls(); scheduleStampMask(); }
   else if (k === "d" || k === "D") { state.dilate = (state.dilate + 1) % 7; syncControls(); scheduleStampMask(); }
-  else if (k === "m" || k === "M") { state.queueMode = !state.queueMode; if (!state.queueMode) clearPendingMask(); syncControls(); toast(state.queueMode ? "已开启队列模式 (按 Space 执行)" : "已切换为即时修补模式"); }
+  else if (k === "m" || k === "M") { state.queueMode = !state.queueMode; if (!state.queueMode) clearPendingMask(); syncControls(); toast(state.queueMode ? ft("msg_queue_on") : ft("msg_queue_off")); }
   else if (k === "q") { state.angle = Math.max(-45, state.angle - 1); syncControls(); scheduleStampMask(); }
   else if (k === "Q") { state.angle = Math.max(-45, state.angle - 5); syncControls(); scheduleStampMask(); }
   else if (k === "e") { state.angle = Math.min(45, state.angle + 1); syncControls(); scheduleStampMask(); }
@@ -2259,7 +2337,7 @@ $("btnCropStamp").onclick = () => {
     document.querySelectorAll("[data-tool]").forEach((b) => b.classList.remove("active"));
     $("btnCropStamp").classList.add("active");
     canvas.style.cursor = "crosshair";
-    updateStatus("框选模式：在图上拖拉矩形框住新水印，松开即可提取并存入 stamps/");
+    updateStatus(ft("msg_crop_mode"));
   }
 };
 $("btnCompare").onclick = () => {
@@ -2268,9 +2346,9 @@ $("btnCompare").onclick = () => {
   render();
 };
 $("btnShutdown").onclick = async () => {
-  if (!confirm("确定停止本地工作台服务吗？（未保存的改动会丢失）")) return;
+  if (!confirm(ft("confirm_shutdown"))) return;
   await apiPost("/api/shutdown").catch(() => {});
-  document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;color:#9aa3b2;font-size:15px;">服务已关闭，可以关闭本标签页。</div>`;
+  document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;color:#9aa3b2;font-size:15px;">${ft("msg_shutdown_done")}</div>`;
 };
 $("searchInput").oninput = (e) => { state.search = e.target.value; renderImageList(); };
 document.querySelectorAll("#filterTabs button").forEach((b) => {
@@ -2304,11 +2382,8 @@ async function bootInit(keepView = false) {
     state.autoSnap = d.auto_snap; state.queueMode = d.queue_mode;
   }
 
-  const sb = $("saveModeBadge");
-  sb.classList.remove("save-copy");
-  if (d.save_mode === "copy") { sb.textContent = "另存 *_fixed.png"; sb.classList.add("save-copy"); }
-  else if (d.save_mode === "override") { sb.textContent = "保存至 -o 目录"; sb.classList.add("save-copy"); }
-  else { sb.textContent = "原地覆盖"; }
+  state.saveMode = d.save_mode || "inplace";
+  updateSaveModeBadge();
 
   syncControls();
   renderStamps();
@@ -2322,7 +2397,7 @@ async function bootInit(keepView = false) {
   await Promise.all([refreshCurrImages(true), fetchStampMask()]);
   resizeCanvas();
   fitView();
-  updateStatus(state.images.length ? "就绪：左键盖章 · 右键刷涂 · Space 平移 · 滚轮缩放" : "目录暂无图片，请先运行批处理或点顶部刷新");
+  updateStatus(state.images.length ? ft("st_ready") : ft("st_empty"));
 }
 
 window.addEventListener("message", async (e) => {
@@ -2344,7 +2419,7 @@ window.addEventListener("message", async (e) => {
     let found = state.images.find((it) => it.name === target);
     if (!found) found = state.images.find((it) => it.stem === stem);
     if (found) await switchImage(found.idx);
-    else toast("在补刀列表中未找到该图片，请点顶部刷新");
+    else toast(ft("msg_not_found_fix"));
   }
 });
 
