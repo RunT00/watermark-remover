@@ -1208,7 +1208,7 @@ WEB_HTML = r"""<!DOCTYPE html>
   .compare-label.show { display: block; }
 
   /* Right inspector */
-  .sidebar-right { background: var(--panel); border-left: 1px solid var(--border); padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .sidebar-right { background: var(--panel); border-left: 1px solid var(--border); padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
   .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
   .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; }
   .stamp-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
@@ -1225,7 +1225,7 @@ WEB_HTML = r"""<!DOCTYPE html>
   .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
   .kbd { font-size: 10px; background: #0f1115; border: 1px solid #353b48; padding: 0 4px; border-radius: 3px; color: #aeb6c7; }
-  .hints { font-size: 11px; color: var(--muted); line-height: 1.65; }
+  .hints { display: block; font-size: 11px; color: var(--muted); line-height: 1.65; }
 
   /* Status bar */
   .statusbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -1450,6 +1450,7 @@ const FIX_I18N = {
   },
 };
 let fixLang = localStorage.getItem("wm_lang") || "en";
+let fixStateReady = false;
 function ft(key) { return (FIX_I18N[fixLang] && FIX_I18N[fixLang][key]) || FIX_I18N.en[key] || key; }
 function updateSaveModeBadge() {
   const sb = document.getElementById("saveModeBadge");
@@ -1468,7 +1469,7 @@ function applyFixLang(nextLang) {
   document.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = ft(el.dataset.i18nHtml); });
   const lb = document.getElementById("btnFixLang");
   if (lb) lb.textContent = fixLang === "en" ? "中文" : "EN";
-  if (typeof state !== "undefined") {
+  if (fixStateReady) {
     updateSaveModeBadge();
     renderImageList();
     renderStamps();
@@ -1482,7 +1483,6 @@ if (_btnFixLang) _btnFixLang.onclick = () => {
   localStorage.setItem("wm_lang", nl);
   applyFixLang(nl);
 };
-applyFixLang(fixLang);
 const state = {
   thumbRev: 1,
   images: [],
@@ -2395,6 +2395,7 @@ async function bootInit(keepView = false) {
   }
 
   state.saveMode = d.save_mode || "inplace";
+  fixStateReady = true;
   updateSaveModeBadge();
 
   syncControls();
@@ -2436,6 +2437,7 @@ window.addEventListener("message", async (e) => {
   }
 });
 
+applyFixLang(fixLang);
 bootInit(false);
 </script>
 </body>
