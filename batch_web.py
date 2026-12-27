@@ -1923,6 +1923,12 @@ function mediaUrl(kind, rel, thumb = false) {
 }
 
 function switchMainTab(name, openRel = "") {
+  name = name === "fix" ? "fix" : "batch";
+  localStorage.setItem("wm_main_tab", name);
+  try {
+    const nextUrl = name === "fix" ? "#fix" : (location.pathname + location.search);
+    history.replaceState(null, "", nextUrl);
+  } catch {}
   document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.mainTab === name));
   $("batchView").classList.toggle("hidden", name !== "batch");
   $("fixView").classList.toggle("show", name === "fix");
@@ -2628,6 +2634,9 @@ window.addEventListener("message", (e) => {
   }
   applyStatus(d.status);
   if (d.status.running || d.status.discover_running) pollTimer = setInterval(poll, 700);
+  const hashTab = location.hash === "#fix" ? "fix" : (location.hash === "#batch" ? "batch" : "");
+  const savedTab = hashTab || localStorage.getItem("wm_main_tab") || "batch";
+  if (savedTab === "fix") switchMainTab("fix");
 })();
 </script>
 </body>
