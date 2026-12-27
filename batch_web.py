@@ -40,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -107,6 +108,9 @@ class BatchManager:
         self.finished_at = 0.0
         self._proc_times: List[float] = []
         self._cur_img_t0 = 0.0
+        self._first_proc_t = 0.0
+        self._vlm_concurrency = 1
+        self._active_files: Dict[int, str] = {}
         self.current_file = ""
         self.matched_stats: Dict[str, int] = {}
         self.logs: List[str] = []
@@ -678,17 +682,21 @@ class BatchManager:
             eta: Optional[float] = None
             processed = self.done - self.skipped
             remaining = max(0, self.total - self.done)
-            if self.running and remaining > 0 and self._proc_times:
-                recent = self._proc_times[-12:]
-                if len(recent) >= 5:
-                    # Trim the single highest & lowest outlier so VLM/unmatched spikes don't swing ETA
-                    s_rec = sorted(recent)[1:-1]
-                    avg_dt = sum(s_rec) / len(s_rec)
-                else:
-                    avg_dt = sum(recent) / len(recent)
-                cur_el = (time.perf_counter() - self._cur_img_t0) if self._cur_img_t0 > 0 else 0.0
-                rem_cur = max(0.0, avg_dt - cur_el) if cur_el > 0 else avg_dt
-                eta = rem_cur + avg_dt * max(0, remaining - 1)
+            if self.running and remaining > 0:
+                if self._vlm_concurrency > 1 and processed >= 1 and self._first_proc_t > 0:
+                    wall_dt = max(0.05, (time.perf_counter() - self._first_proc_t) / processed)
+                    eta = wall_dt * remaining
+                elif self._proc_times:
+                    recent = self._proc_times[-12:]
+                    if len(recent) >= 5:
+                        # Trim the single highest & lowest outlier so VLM/unmatched spikes don't swing ETA
+                        s_rec = sorted(recent)[1:-1]
+                        avg_dt = sum(s_rec) / len(s_rec)
+                    else:
+                        avg_dt = sum(recent) / len(recent)
+                    cur_el = (time.perf_counter() - self._cur_img_t0) if self._cur_img_t0 > 0 else 0.0
+                    rem_cur = max(0.0, avg_dt - cur_el) if cur_el > 0 else avg_dt
+                    eta = rem_cur + avg_dt * max(0, remaining - 1)
             elif self.running and remaining == 0:
                 eta = 0.0
             return {
@@ -956,6 +964,7 @@ class BatchManager:
             save_crops = bool(cfg.get("save_crops", False))
             scan_center = bool(cfg.get("scan_center", False))
             vlm_timeout = float(cfg.get("vlm_timeout", 60.0))
+            vlm_concurrency = rwb.clamp_vlm_concurrency(cfg.get("vlm_concurrency", 1))
             vlm_opts = {
                 "max_tokens": int(cfg.get("vlm_max_tokens", 1024) or 1024),
                 "temperature": float(cfg.get("vlm_temperature", 0.0) or 0.0),
@@ -987,6 +996,7 @@ class BatchManager:
                 save_crops_dir=crops_dir,
                 timeout=vlm_timeout,
                 vlm_opts=vlm_opts,
+                vlm_concurrency=vlm_concurrency,
                 log_cb=self._append_log,
                 stop_check=self.stop_event.is_set,
             )
@@ -1025,6 +1035,9 @@ class BatchManager:
             self.finished_at = 0.0
             self._proc_times = []
             self._cur_img_t0 = 0.0
+            self._first_proc_t = 0.0
+            self._vlm_concurrency = 1
+            self._active_files = {}
             self.current_file = ""
             self.matched_stats = {}
             self.logs = []
@@ -1067,6 +1080,9 @@ class BatchManager:
             raw_ms = cfg.get("vlm_max_side", 1600)
             vlm_max_side = int(raw_ms) if raw_ms not in (None, "") else 1600
             vlm_timeout = float(cfg.get("vlm_timeout", 60.0))
+            vlm_concurrency = rwb.clamp_vlm_concurrency(cfg.get("vlm_concurrency", 1))
+            with self.lock:
+                self._vlm_concurrency = vlm_concurrency if vlm_url else 1
             vlm_opts = {
                 "max_tokens": int(cfg.get("vlm_max_tokens", 1024) or 1024),
                 "temperature": float(cfg.get("vlm_temperature", 0.0) or 0.0),
@@ -1200,15 +1216,37 @@ class BatchManager:
                 (f"开始批处理：共 {len(images)} 张（待处理 {pending_count} 张）| 模板 {len(stamps)} 个 | {mode}/{cleanup}{dev_tag}"
                  if self.ui_lang != "en"
                  else f"Starting batch: {len(images)} images ({pending_count} pending) | stamps={len(stamps)} | {mode}/{cleanup}{dev_tag}")
-                + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'})" if vlm_url else "")
+                + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'}, conc={vlm_concurrency})" if vlm_url else "")
             )
             resume_logged = False
+            lama_lock = threading.Lock()
+            stamps_lock = threading.Lock()
+            use_pool = bool(vlm_url and vlm_concurrency > 1 and pending_count > 1)
+            verify_conc = 1 if use_pool else vlm_concurrency
 
+            def _set_active(idx_i: int, label_txt: str) -> None:
+                with self.lock:
+                    if not use_pool:
+                        self.current_file = label_txt
+                    else:
+                        self._active_files[idx_i] = label_txt
+                        self.current_file = self._tr(
+                            f"并发 {len(self._active_files)}/{vlm_concurrency} · {label_txt}",
+                            f"{len(self._active_files)}/{vlm_concurrency} active · {label_txt}",
+                        )
+
+            def _clear_active(idx_i: int) -> None:
+                with self.lock:
+                    self._active_files.pop(idx_i, None)
+                    if use_pool and self._active_files:
+                        first_txt = next(iter(self._active_files.values()))
+                        self.current_file = self._tr(
+                            f"并发 {len(self._active_files)}/{vlm_concurrency} · {first_txt}",
+                            f"{len(self._active_files)}/{vlm_concurrency} active · {first_txt}",
+                        )
+
+            pending_tasks: List[Tuple[int, Path, Path, str, Path, str, Path, str]] = []
             for idx, img_path in enumerate(images, 1):
-                if self.stop_event.is_set():
-                    self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
-                    break
-
                 rel_path = img_path.relative_to(in_dir)
                 rel_key = str(rel_path).replace("\\", "/")
                 stem_out = f"{rel_path.stem}_clean.png" if same_dir_mode else f"{rel_path.stem}.png"
@@ -1218,9 +1256,6 @@ class BatchManager:
                 copy_rel = str(rel_path).replace("\\", "/")
                 dbg_path = dbg_dir / rel_path.parent / f"{rel_path.stem}_debug.png"
                 dbg_rel = str(dbg_path.relative_to(dbg_dir)).replace("\\", "/")
-
-                with self.lock:
-                    self.current_file = rel_key
 
                 already_done = out_path.exists() or (copy_unmatched and not same_dir_mode and copy_path.exists())
                 if already_done and not overwrite:
@@ -1244,283 +1279,347 @@ class BatchManager:
                         f"[断点续跑] 已跳过 {self.skipped} 张已有成品，从 [{idx}/{len(images)}] {rel_key} 开始处理...",
                         f"[Resume] Skipped {self.skipped} existing files; starting at [{idx}/{len(images)}] {rel_key}...",
                     ))
+                pending_tasks.append((idx, img_path, out_path, out_rel, copy_path, copy_rel, dbg_path, dbg_rel))
 
-                img = rwb.imread_unicode(img_path)
-                if img is None:
-                    with self.lock:
-                        self.skipped += 1
-                        self.done += 1
-                    self._append_log(self._tr(f"[{idx}/{len(images)}] [跳过] 无法读取 {rel_key}", f"[{idx}/{len(images)}] [Skip] Unable to read {rel_key}"))
-                    continue
-
-                t0 = time.perf_counter()
-                with self.lock:
-                    self._cur_img_t0 = t0
-                H, W = img.shape[:2]
-                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                hp_cache: Dict[float, np.ndarray] = {}
-
-                with self.lock:
-                    self.current_file = self._tr(f"{rel_key} · 匹配模板中...", f"{rel_key} · matching stamps...")
-                selected, best_overall = rwb.select_candidates_for_image(
-                    gray, stamps, fallback_texts, font_info, args, hp_cache
-                )
-
-                # Unmatched -> VLM fallback or mark unmatched
-                if not selected:
-                    diag = "no candidate"
-                    b_sc = 0.0
-                    b_loc, b_wh = (0, 0), (0, 0)
-                    if best_overall is not None:
-                        b_sc, b_val, b_ang, b_loc, b_wh = best_overall.best_info
-                        diag = f"best={best_overall.label} NCC={b_sc:.3f} s={b_val:.2f} da={b_ang:+.1f}°"
-
-                    if vlm_url:
+            def _process_task(task: Tuple[int, Path, Path, str, Path, str, Path, str]) -> None:
+                nonlocal stamp_hint_names
+                idx, img_path, out_path, out_rel, copy_path, copy_rel, dbg_path, dbg_rel = task
+                rel_key = str(img_path.relative_to(in_dir)).replace("\\", "/")
+                _set_active(idx, rel_key)
+                try:
+                    img = rwb.imread_unicode(img_path)
+                    if img is None:
                         with self.lock:
-                            self.current_file = self._tr(f"{rel_key} · VLM 检测中...", f"{rel_key} · VLM detecting...")
-                        cand_box = (b_loc[0], b_loc[1], b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]) if (b_sc > 0.18 and b_wh[0] > 0) else None
-                        vlm_items = rwb.vlm_detect_watermarks_labeled(
-                            img, vlm_url, vlm_model, max_side=vlm_max_side,
-                            timeout=vlm_timeout, hint_names=stamp_hint_names, candidate_box=cand_box,
-                            vlm_opts=vlm_opts,
-                        )
-                        vlm_boxes = [b for b, _ in vlm_items]
-                        if vlm_boxes:
-                            if vlm_save_stamps:
-                                new_sts = rwb.try_save_vlm_stamps(img, vlm_items, st_dir, stamps, log_cb=self._append_log)
-                                if new_sts:
-                                    stamp_hint_names = [st.name for st in stamps]
-                                    with self.lock:
-                                        self.stamps_updated_seq += 1
-                            vlm_mask = np.zeros(gray.shape, dtype=np.uint8)
-                            vis_v = img.copy()
-                            padded_boxes: List[Tuple[int, int, int, int]] = []
-                            for bx1, by1, bx2, by2 in vlm_boxes:
-                                px1, py1 = max(0, bx1 - vlm_pad), max(0, by1 - vlm_pad)
-                                px2, py2 = min(W, bx2 + vlm_pad), min(H, by2 + vlm_pad)
-                                sm = rwb.build_vlm_stroke_mask(img, (bx1, by1, bx2, by2), pad=vlm_pad, dilate_px=3)
-                                vlm_mask = cv2.bitwise_or(vlm_mask, sm)
-                                padded_boxes.append((px1, py1, px2, py2))
-                                if debug:
-                                    cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
-                                    cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
-                                                cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
-                            with self.lock:
-                                self.current_file = self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})...")
-                            out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, lama_box, lama_device=lama_device)
-                            flagged = False
-                            if vlm_verify:
-                                with self.lock:
-                                    self.current_file = self._tr(f"{rel_key} · VLM 验收中...", f"{rel_key} · VLM verifying...")
-                                for pb in padded_boxes:
-                                    is_clean, res_boxes = rwb.vlm_verify_patch(out_u8, pb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
-                                    if not is_clean:
-                                        rmask = np.zeros(gray.shape, dtype=np.uint8)
-                                        for rb in res_boxes:
-                                            rmask = cv2.bitwise_or(rmask, rwb.build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
-                                        out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box, lama_device=lama_device)
-                                        with self.lock:
-                                            self.vlm_retry += 1
-                                        still_ok, _ = rwb.vlm_verify_patch(out_u8, pb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
-                                        if not still_ok:
-                                            flagged = True
-                            rwb.imwrite_unicode(out_path, out_u8)
-                            if debug:
-                                rwb.imwrite_unicode(dbg_path, vis_v)
-                            dt = time.perf_counter() - t0
-                            status_k = "review" if flagged else "vlm"
-                            if flagged:
-                                review_records.append(rel_key)
-                            with self.lock:
-                                self._proc_times.append(dt)
-                                self._cur_img_t0 = 0.0
-                                self.done += 1
-                                self.success += 1
-                                self.vlm_fallback += 1
-                                if flagged:
-                                    self.review += 1
-                                self.matched_stats["VLM"] = self.matched_stats.get("VLM", 0) + 1
-                                self.results.append({
-                                    "name": rel_key,
-                                    "status": status_k,
-                                    "label": "VLM",
-                                    "info": f"{len(padded_boxes)} boxes · {dt:.1f}s" + (" · review" if flagged else ""),
-                                    "input_rel": rel_key,
-                                    "output_rel": out_rel,
-                                    "debug_rel": dbg_rel if debug else "",
-                                })
-                            self._append_log(self._tr(
-                                f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | {len(padded_boxes)} 框{' [待复核]' if flagged else ''} ({dt:.1f}s)",
-                                f"[{idx}/{len(images)}] [VLM] {rel_key} | {len(padded_boxes)} boxes{' [review]' if flagged else ''} ({dt:.1f}s)",
-                            ))
-                            rwb._free_mem_if_needed(hp_cache, img.shape)
-                            continue
+                            self.skipped += 1
+                            self.done += 1
+                        self._append_log(self._tr(f"[{idx}/{len(images)}] [跳过] 无法读取 {rel_key}", f"[{idx}/{len(images)}] [Skip] Unable to read {rel_key}"))
+                        return
 
-                    if debug and best_overall is not None and b_sc > 0 and b_wh[0] > 0:
-                        vis_u = img.copy()
-                        cv2.rectangle(vis_u, b_loc, (b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]), (0, 255, 255), 2)
-                        cv2.putText(vis_u, f"best {best_overall.label} {b_sc:.2f}",
-                                    (max(2, b_loc[0]), max(14, b_loc[1] - 4)),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1, cv2.LINE_AA)
-                        rwb.imwrite_unicode(dbg_path, vis_u)
-                    copied = False
-                    if copy_unmatched and not same_dir_mode:
-                        copy_path.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(img_path, copy_path)
-                        copied = True
-                    unmatched_records.append((rel_key, diag))
-                    dt_um = time.perf_counter() - t0
+                    t0 = time.perf_counter()
                     with self.lock:
-                        self._proc_times.append(dt_um)
-                        self._cur_img_t0 = 0.0
+                        if self._first_proc_t == 0.0:
+                            self._first_proc_t = t0
+                        if not use_pool:
+                            self._cur_img_t0 = t0
+                    H, W = img.shape[:2]
+                    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                    hp_cache: Dict[float, np.ndarray] = {}
+
+                    with stamps_lock:
+                        stamps_snap = list(stamps)
+                        hints_snap = list(stamp_hint_names)
+
+                    _set_active(idx, self._tr(f"{rel_key} · 匹配模板中...", f"{rel_key} · matching stamps..."))
+                    selected, best_overall = rwb.select_candidates_for_image(
+                        gray, stamps_snap, fallback_texts, font_info, args, hp_cache
+                    )
+
+                    # Unmatched -> VLM fallback or mark unmatched
+                    if not selected:
+                        diag = "no candidate"
+                        b_sc = 0.0
+                        b_loc, b_wh = (0, 0), (0, 0)
+                        if best_overall is not None:
+                            b_sc, b_val, b_ang, b_loc, b_wh = best_overall.best_info
+                            diag = f"best={best_overall.label} NCC={b_sc:.3f} s={b_val:.2f} da={b_ang:+.1f}°"
+
+                        if vlm_url:
+                            _set_active(idx, self._tr(f"{rel_key} · VLM 检测中...", f"{rel_key} · VLM detecting..."))
+                            cand_box = (b_loc[0], b_loc[1], b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]) if (b_sc > 0.18 and b_wh[0] > 0) else None
+                            vlm_items = rwb.vlm_detect_watermarks_labeled(
+                                img, vlm_url, vlm_model, max_side=vlm_max_side,
+                                timeout=vlm_timeout, hint_names=hints_snap, candidate_box=cand_box,
+                                vlm_opts=vlm_opts,
+                            )
+                            vlm_boxes = [b for b, _ in vlm_items]
+                            if vlm_boxes:
+                                if vlm_save_stamps:
+                                    with stamps_lock:
+                                        new_sts = rwb.try_save_vlm_stamps(img, vlm_items, st_dir, stamps, log_cb=self._append_log)
+                                        if new_sts:
+                                            stamp_hint_names = [st.name for st in stamps]
+                                            with self.lock:
+                                                self.stamps_updated_seq += 1
+                                vlm_mask = np.zeros(gray.shape, dtype=np.uint8)
+                                vis_v = img.copy()
+                                padded_boxes: List[Tuple[int, int, int, int]] = []
+                                for bx1, by1, bx2, by2 in vlm_boxes:
+                                    px1, py1 = max(0, bx1 - vlm_pad), max(0, by1 - vlm_pad)
+                                    px2, py2 = min(W, bx2 + vlm_pad), min(H, by2 + vlm_pad)
+                                    sm = rwb.build_vlm_stroke_mask(img, (bx1, by1, bx2, by2), pad=vlm_pad, dilate_px=3)
+                                    vlm_mask = cv2.bitwise_or(vlm_mask, sm)
+                                    padded_boxes.append((px1, py1, px2, py2))
+                                    if debug:
+                                        cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
+                                        cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
+                                                    cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
+                                _set_active(idx, self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})..."))
+                                with lama_lock:
+                                    out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, lama_box, lama_device=lama_device)
+                                flagged = False
+                                if vlm_verify:
+                                    _set_active(idx, self._tr(f"{rel_key} · VLM 验收中...", f"{rel_key} · VLM verifying..."))
+                                    checks = rwb.vlm_verify_boxes(
+                                        out_u8, padded_boxes, vlm_url, vlm_model,
+                                        vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                                    )
+                                    bad_items = [(pb, res_boxes) for pb, is_clean, res_boxes in checks if not is_clean]
+                                    if bad_items:
+                                        rmask = np.zeros(gray.shape, dtype=np.uint8)
+                                        for _, res_boxes in bad_items:
+                                            for rb in res_boxes:
+                                                rmask = cv2.bitwise_or(rmask, rwb.build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
+                                        with lama_lock:
+                                            out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box, lama_device=lama_device)
+                                        with self.lock:
+                                            self.vlm_retry += len(bad_items)
+                                        rechecks = rwb.vlm_verify_boxes(
+                                            out_u8, [pb for pb, _ in bad_items], vlm_url, vlm_model,
+                                            vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                                        )
+                                        if any(not ok for _, ok, _ in rechecks):
+                                            flagged = True
+                                rwb.imwrite_unicode(out_path, out_u8)
+                                if debug:
+                                    rwb.imwrite_unicode(dbg_path, vis_v)
+                                dt = time.perf_counter() - t0
+                                status_k = "review" if flagged else "vlm"
+                                with self.lock:
+                                    if flagged:
+                                        review_records.append(rel_key)
+                                    self._proc_times.append(dt)
+                                    if not use_pool:
+                                        self._cur_img_t0 = 0.0
+                                    self.done += 1
+                                    self.success += 1
+                                    self.vlm_fallback += 1
+                                    if flagged:
+                                        self.review += 1
+                                    self.matched_stats["VLM"] = self.matched_stats.get("VLM", 0) + 1
+                                    self.results.append({
+                                        "name": rel_key,
+                                        "status": status_k,
+                                        "label": "VLM",
+                                        "info": f"{len(padded_boxes)} boxes · {dt:.1f}s" + (" · review" if flagged else ""),
+                                        "input_rel": rel_key,
+                                        "output_rel": out_rel,
+                                        "debug_rel": dbg_rel if debug else "",
+                                    })
+                                self._append_log(self._tr(
+                                    f"[{idx}/{len(images)}] [VLM兜底] {rel_key} | {len(padded_boxes)} 框{' [待复核]' if flagged else ''} ({dt:.1f}s)",
+                                    f"[{idx}/{len(images)}] [VLM] {rel_key} | {len(padded_boxes)} boxes{' [review]' if flagged else ''} ({dt:.1f}s)",
+                                ))
+                                rwb._free_mem_if_needed(hp_cache, img.shape)
+                                return
+
+                        if debug and best_overall is not None and b_sc > 0 and b_wh[0] > 0:
+                            vis_u = img.copy()
+                            cv2.rectangle(vis_u, b_loc, (b_loc[0] + b_wh[0], b_loc[1] + b_wh[1]), (0, 255, 255), 2)
+                            cv2.putText(vis_u, f"best {best_overall.label} {b_sc:.2f}",
+                                        (max(2, b_loc[0]), max(14, b_loc[1] - 4)),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1, cv2.LINE_AA)
+                            rwb.imwrite_unicode(dbg_path, vis_u)
+                        copied = False
+                        if copy_unmatched and not same_dir_mode:
+                            copy_path.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(img_path, copy_path)
+                            copied = True
+                        dt_um = time.perf_counter() - t0
+                        with self.lock:
+                            unmatched_records.append((rel_key, diag))
+                            self._proc_times.append(dt_um)
+                            if not use_pool:
+                                self._cur_img_t0 = 0.0
+                            self.done += 1
+                            self.unmatched += 1
+                            self.results.append({
+                                "name": rel_key,
+                                "status": "unmatched",
+                                "label": "Unmatched",
+                                "info": diag + (" · copied" if copied else ""),
+                                "input_rel": rel_key,
+                                "output_rel": copy_rel if copied else "",
+                                "debug_rel": dbg_rel if (debug and dbg_path.exists()) else "",
+                            })
+                        self._append_log(self._tr(
+                            f"[{idx}/{len(images)}] [{'未匹配-已复制' if copied else '未匹配'}] {rel_key} | {diag}",
+                            f"[{idx}/{len(images)}] [{'Unmatched-copied' if copied else 'Unmatched'}] {rel_key} | {diag}",
+                        ))
+                        return
+
+                    # OpenCV hit -> lattice & edge completion + inpaint
+                    all_hits: List[Tuple[str, rwb.Hit]] = []
+                    used_labels: List[str] = []
+                    grid_total, edge_total = 0, 0
+                    for cand in selected:
+                        used_labels.append(cand.label)
+                        with self.lock:
+                            self.matched_stats[cand.label] = self.matched_stats.get(cand.label, 0) + 1
+                        if cand.stamp_obj is not None:
+                            with stamps_lock:
+                                cand.stamp_obj.hint_scale = cand.best_info[1]
+                                cand.stamp_obj.hint_angle = cand.best_info[2]
+                        extra_hits, gc, ec = rwb.complete_grid_and_edge_hits(
+                            gray, cand.hits, edge_thresh, use_grid=use_grid,
+                            use_edge_scan=use_edge_scan, hp_cache=hp_cache, stamp_obj=cand.stamp_obj,
+                        )
+                        grid_total += gc
+                        edge_total += ec
+                        for h in cand.hits + extra_hits:
+                            all_hits.append((cand.label, h))
+
+                    if len(selected) > 1:
+                        all_hits.sort(key=lambda t: t[1][0], reverse=True)
+                        deduped: List[Tuple[str, rwb.Hit]] = []
+                        for lbl, h in all_hits:
+                            _, x, y, tpl, _, _, _ = h
+                            cx, cy = x + tpl.shape[1] / 2.0, y + tpl.shape[0] / 2.0
+                            min_d = 0.50 * max(tpl.shape[1], tpl.shape[0])
+                            if all(np.hypot(cx - (kh[1] + kh[3].shape[1] / 2.0), cy - (kh[2] + kh[3].shape[0] / 2.0)) >= min_d
+                                   for _, kh in deduped):
+                                deduped.append((lbl, h))
+                        all_hits = deduped
+
+                    out = img.copy().astype(np.float32)
+                    repair_mask = np.zeros(gray.shape, dtype=np.uint8)
+                    vis = img.copy()
+                    stamp_map = {st.name: st for st in stamps_snap}
+                    for lbl_name, (sc, x, y, tpl, _, _, src_tag) in all_hits:
+                        th, tw = tpl.shape
+                        st_meta = stamp_map.get(lbl_name)
+                        eff_close_k = close_k
+                        eff_dilate = dilate
+                        if eff_close_k < 0:
+                            if st_meta is not None and st_meta.core_bbox is None and st_meta.fill_ratio >= 0.14:
+                                eff_close_k = 15
+                                eff_dilate = max(eff_dilate, 4)
+                            else:
+                                eff_close_k = 3
+                        roi_pad = max(4, eff_dilate + 4) if eff_close_k >= 9 else 4
+                        rx1, ry1 = max(0, x - roi_pad), max(0, y - roi_pad)
+                        rx2, ry2 = min(W, x + tw + roi_pad), min(H, y + th + roi_pad)
+                        if rx2 <= rx1 or ry2 <= ry1:
+                            continue
+                        if mode == "inpaint":
+                            accepted, rest = False, None
+                            _, _, sm, a_used = rwb.refine_and_unblend_patch(
+                                img, x, y, tpl, None, build_mask_only=True,
+                                mask_thr=mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
+                            )
+                        else:
+                            accepted, rest, sm, a_used = rwb.refine_and_unblend_patch(
+                                img, x, y, tpl, None,
+                                mask_thr=mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
+                            )
+                        if accepted and rest is not None:
+                            out[ry1:ry2, rx1:rx2] = rest
+                            clipped = (img[ry1:ry2, rx1:rx2].max(axis=2) >= 248) & (sm > 0)
+                            repair_mask[ry1:ry2, rx1:rx2] = cv2.bitwise_or(repair_mask[ry1:ry2, rx1:rx2], clipped.astype(np.uint8) * 255)
+                            color = (0, 220, 0)
+                            tag_txt = f"{src_tag}:ok {a_used:.2f}"
+                        else:
+                            repair_mask[ry1:ry2, rx1:rx2] = cv2.bitwise_or(repair_mask[ry1:ry2, rx1:rx2], sm)
+                            color = (255, 200, 0) if src_tag == "grid" else ((255, 0, 255) if src_tag == "edge" else (0, 0, 255))
+                            tag_txt = f"{src_tag} {sc:.2f}"
+                        if debug:
+                            cv2.rectangle(vis, (x, y), (x + tw, y + th), color, 2)
+                            cv2.putText(vis, tag_txt, (max(2, min(W - 88, x)), max(14, min(H - 6, y - 4))),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.43, color, 1, cv2.LINE_AA)
+
+                    out_u8 = np.clip(out, 0, 255).astype(np.uint8)
+                    if int(np.count_nonzero(repair_mask)) > 0:
+                        _set_active(idx, self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})..."))
+                        with lama_lock:
+                            out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, lama_box, lama_device=lama_device)
+
+                    flagged = False
+                    if vlm_url and vlm_verify and all_hits:
+                        _set_active(idx, self._tr(f"{rel_key} · VLM 验收中...", f"{rel_key} · VLM verifying..."))
+                        hboxes = [
+                            (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
+                            for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]
+                        ]
+                        checks = rwb.vlm_verify_boxes(
+                            out_u8, hboxes, vlm_url, vlm_model,
+                            vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                        )
+                        bad_items = [(hb, res_boxes) for hb, is_clean, res_boxes in checks if not is_clean]
+                        if bad_items:
+                            rmask = np.zeros(gray.shape, dtype=np.uint8)
+                            for _, res_boxes in bad_items:
+                                for rx1, ry1, rx2, ry2 in res_boxes:
+                                    cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
+                            with lama_lock:
+                                out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box, lama_device=lama_device)
+                            with self.lock:
+                                self.vlm_retry += len(bad_items)
+                            rechecks = rwb.vlm_verify_boxes(
+                                out_u8, [hb for hb, _ in bad_items], vlm_url, vlm_model,
+                                vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                            )
+                            if any(not ok for _, ok, _ in rechecks):
+                                flagged = True
+                        if flagged:
+                            with self.lock:
+                                review_records.append(rel_key)
+
+                    rwb.imwrite_unicode(out_path, out_u8)
+                    if debug:
+                        rwb.imwrite_unicode(dbg_path, vis)
+                    dt = time.perf_counter() - t0
+                    lbl_str = "+".join(used_labels)
+                    status_k = "review" if flagged else "ok"
+                    with self.lock:
+                        self._proc_times.append(dt)
+                        if not use_pool:
+                            self._cur_img_t0 = 0.0
                         self.done += 1
-                        self.unmatched += 1
+                        self.success += 1
+                        if flagged:
+                            self.review += 1
                         self.results.append({
                             "name": rel_key,
-                            "status": "unmatched",
-                            "label": "Unmatched",
-                            "info": diag + (" · copied" if copied else ""),
+                            "status": status_k,
+                            "label": lbl_str,
+                            "info": f"hits {len(all_hits)} (grid+{grid_total}, edge+{edge_total}) · {dt:.1f}s" + (" · review" if flagged else ""),
                             "input_rel": rel_key,
-                            "output_rel": copy_rel if copied else "",
-                            "debug_rel": dbg_rel if (debug and dbg_path.exists()) else "",
+                            "output_rel": out_rel,
+                            "debug_rel": dbg_rel if debug else "",
                         })
                     self._append_log(self._tr(
-                        f"[{idx}/{len(images)}] [{'未匹配-已复制' if copied else '未匹配'}] {rel_key} | {diag}",
-                        f"[{idx}/{len(images)}] [{'Unmatched-copied' if copied else 'Unmatched'}] {rel_key} | {diag}",
+                        f"[{idx}/{len(images)}] [完成] {rel_key} | {lbl_str} | 命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}){' [待复核]' if flagged else ''} ({dt:.1f}s)",
+                        f"[{idx}/{len(images)}] [Done] {rel_key} | {lbl_str} | hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}){' [review]' if flagged else ''} ({dt:.1f}s)",
                     ))
-                    continue
+                    rwb._free_mem_if_needed(hp_cache, img.shape)
+                finally:
+                    _clear_active(idx)
 
-                # OpenCV hit -> lattice & edge completion + inpaint
-                all_hits: List[Tuple[str, rwb.Hit]] = []
-                used_labels: List[str] = []
-                grid_total, edge_total = 0, 0
-                for cand in selected:
-                    used_labels.append(cand.label)
-                    with self.lock:
-                        self.matched_stats[cand.label] = self.matched_stats.get(cand.label, 0) + 1
-                    if cand.stamp_obj is not None:
-                        cand.stamp_obj.hint_scale = cand.best_info[1]
-                        cand.stamp_obj.hint_angle = cand.best_info[2]
-                    extra_hits, gc, ec = rwb.complete_grid_and_edge_hits(
-                        gray, cand.hits, edge_thresh, use_grid=use_grid,
-                        use_edge_scan=use_edge_scan, hp_cache=hp_cache, stamp_obj=cand.stamp_obj,
-                    )
-                    grid_total += gc
-                    edge_total += ec
-                    for h in cand.hits + extra_hits:
-                        all_hits.append((cand.label, h))
-
-                if len(selected) > 1:
-                    all_hits.sort(key=lambda t: t[1][0], reverse=True)
-                    deduped: List[Tuple[str, rwb.Hit]] = []
-                    for lbl, h in all_hits:
-                        _, x, y, tpl, _, _, _ = h
-                        cx, cy = x + tpl.shape[1] / 2.0, y + tpl.shape[0] / 2.0
-                        min_d = 0.50 * max(tpl.shape[1], tpl.shape[0])
-                        if all(np.hypot(cx - (kh[1] + kh[3].shape[1] / 2.0), cy - (kh[2] + kh[3].shape[0] / 2.0)) >= min_d
-                               for _, kh in deduped):
-                            deduped.append((lbl, h))
-                    all_hits = deduped
-
-                out = img.copy().astype(np.float32)
-                repair_mask = np.zeros(gray.shape, dtype=np.uint8)
-                vis = img.copy()
-                stamp_map = {st.name: st for st in stamps}
-                for lbl_name, (sc, x, y, tpl, _, _, src_tag) in all_hits:
-                    th, tw = tpl.shape
-                    st_meta = stamp_map.get(lbl_name)
-                    eff_close_k = close_k
-                    eff_dilate = dilate
-                    if eff_close_k < 0:
-                        if st_meta is not None and st_meta.core_bbox is None and st_meta.fill_ratio >= 0.14:
-                            eff_close_k = 15
-                            eff_dilate = max(eff_dilate, 4)
-                        else:
-                            eff_close_k = 3
-                    roi_pad = max(4, eff_dilate + 4) if eff_close_k >= 9 else 4
-                    rx1, ry1 = max(0, x - roi_pad), max(0, y - roi_pad)
-                    rx2, ry2 = min(W, x + tw + roi_pad), min(H, y + th + roi_pad)
-                    if rx2 <= rx1 or ry2 <= ry1:
-                        continue
-                    if mode == "inpaint":
-                        accepted, rest = False, None
-                        _, _, sm, a_used = rwb.refine_and_unblend_patch(
-                            img, x, y, tpl, None, build_mask_only=True,
-                            mask_thr=mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
-                        )
-                    else:
-                        accepted, rest, sm, a_used = rwb.refine_and_unblend_patch(
-                            img, x, y, tpl, None,
-                            mask_thr=mask_thr, dilate_iter=eff_dilate, close_k=eff_close_k, roi_pad=roi_pad,
-                        )
-                    if accepted and rest is not None:
-                        out[ry1:ry2, rx1:rx2] = rest
-                        clipped = (img[ry1:ry2, rx1:rx2].max(axis=2) >= 248) & (sm > 0)
-                        repair_mask[ry1:ry2, rx1:rx2] = cv2.bitwise_or(repair_mask[ry1:ry2, rx1:rx2], clipped.astype(np.uint8) * 255)
-                        color = (0, 220, 0)
-                        tag_txt = f"{src_tag}:ok {a_used:.2f}"
-                    else:
-                        repair_mask[ry1:ry2, rx1:rx2] = cv2.bitwise_or(repair_mask[ry1:ry2, rx1:rx2], sm)
-                        color = (255, 200, 0) if src_tag == "grid" else ((255, 0, 255) if src_tag == "edge" else (0, 0, 255))
-                        tag_txt = f"{src_tag} {sc:.2f}"
-                    if debug:
-                        cv2.rectangle(vis, (x, y), (x + tw, y + th), color, 2)
-                        cv2.putText(vis, tag_txt, (max(2, min(W - 88, x)), max(14, min(H - 6, y - 4))),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.43, color, 1, cv2.LINE_AA)
-
-                out_u8 = np.clip(out, 0, 255).astype(np.uint8)
-                if int(np.count_nonzero(repair_mask)) > 0:
-                    with self.lock:
-                        self.current_file = self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})...")
-                    out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, lama_box, lama_device=lama_device)
-
-                flagged = False
-                if vlm_url and vlm_verify and all_hits:
-                    with self.lock:
-                        self.current_file = self._tr(f"{rel_key} · VLM 验收中...", f"{rel_key} · VLM verifying...")
-                    for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]:
-                        hb = (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
-                        is_clean, res_boxes = rwb.vlm_verify_patch(out_u8, hb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
-                        if not is_clean:
-                            rmask = np.zeros(gray.shape, dtype=np.uint8)
-                            for rx1, ry1, rx2, ry2 in res_boxes:
-                                cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
-                            out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, lama_box, lama_device=lama_device)
-                            with self.lock:
-                                self.vlm_retry += 1
-                            still_ok, _ = rwb.vlm_verify_patch(out_u8, hb, vlm_url, vlm_model, vlm_timeout, vlm_opts=vlm_opts)
-                            if not still_ok:
-                                flagged = True
-                    if flagged:
-                        review_records.append(rel_key)
-
-                rwb.imwrite_unicode(out_path, out_u8)
-                if debug:
-                    rwb.imwrite_unicode(dbg_path, vis)
-                dt = time.perf_counter() - t0
-                lbl_str = "+".join(used_labels)
-                status_k = "review" if flagged else "ok"
-                with self.lock:
-                    self._proc_times.append(dt)
-                    self._cur_img_t0 = 0.0
-                    self.done += 1
-                    self.success += 1
-                    if flagged:
-                        self.review += 1
-                    self.results.append({
-                        "name": rel_key,
-                        "status": status_k,
-                        "label": lbl_str,
-                        "info": f"hits {len(all_hits)} (grid+{grid_total}, edge+{edge_total}) · {dt:.1f}s" + (" · review" if flagged else ""),
-                        "input_rel": rel_key,
-                        "output_rel": out_rel,
-                        "debug_rel": dbg_rel if debug else "",
-                    })
-                self._append_log(self._tr(
-                    f"[{idx}/{len(images)}] [完成] {rel_key} | {lbl_str} | 命中={len(all_hits)} (晶格+{grid_total}, 边缘+{edge_total}){' [待复核]' if flagged else ''} ({dt:.1f}s)",
-                    f"[{idx}/{len(images)}] [Done] {rel_key} | {lbl_str} | hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}){' [review]' if flagged else ''} ({dt:.1f}s)",
-                ))
-                rwb._free_mem_if_needed(hp_cache, img.shape)
+            if use_pool:
+                with ThreadPoolExecutor(max_workers=vlm_concurrency) as ex:
+                    it = iter(pending_tasks)
+                    in_flight = set()
+                    stopped = False
+                    while True:
+                        while not stopped and len(in_flight) < vlm_concurrency:
+                            if self.stop_event.is_set():
+                                self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
+                                stopped = True
+                                break
+                            try:
+                                in_flight.add(ex.submit(_process_task, next(it)))
+                            except StopIteration:
+                                break
+                        if not in_flight:
+                            break
+                        done_set, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                        for f in done_set:
+                            f.result()
+            else:
+                for task in pending_tasks:
+                    if self.stop_event.is_set():
+                        self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
+                        break
+                    _process_task(task)
 
             # Write summary lists
             unmatched_log = out_dir / "_unmatched.txt"
@@ -1546,6 +1645,7 @@ class BatchManager:
             with self.lock:
                 self.running = False
                 self._cur_img_t0 = 0.0
+                self._active_files = {}
                 self.current_file = ""
                 self.finished_at = time.time()
 
@@ -1956,8 +2056,9 @@ BATCH_HTML = r"""<!DOCTYPE html>
         <label class="chk"><span data-i18n="lbl_vlm_verify">Post-inpaint VLM verification</span><input type="checkbox" id="cfgVlmVerify" /></label>
         <label class="chk"><span data-i18n="lbl_vlm_save_st">Auto-save clean VLM hits as stamps</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
         <div class="field"><label data-i18n="lbl_vlm_url">API URL</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
+        <div class="field"><label data-i18n="lbl_vlm_model">Model</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_vlm_model">Model</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_conc" data-i18n-title="lbl_vlm_conc_tip" title="Number of concurrent VLM requests (1-32)">Concurrency</label><input type="number" id="cfgVlmConcurrency" value="1" min="1" max="32" step="1" /></div>
           <div class="field"><label data-i18n="lbl_vlm_pad">Box pad (px)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
         </div>
         <div class="drawer" id="vlmAdvDrawer">
@@ -2091,7 +2192,7 @@ const I18N = {
     lbl_multi: "单图多模板 (--multi-stamp)", lbl_texts: "文字兜底（逗号分隔，可选）", ph_texts: "留空则仅用图片模板",
     sec_vlm: "VLM 模型与叠加文字检测", btn_model_opts: "⚙ 模型参数", btn_test_vlm: "测试连接",
     lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
-    lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_pad: "框外扩 (px)",
+    lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_conc: "并发请求数", lbl_vlm_conc_tip: "同时发起的 VLM 请求数（1–32），需服务端支持并发（如 llama.cpp --parallel / vLLM）", lbl_vlm_pad: "框外扩 (px)",
     lbl_think_mode: "思考模式", lbl_think_budget: "Think Budget (-1默认)",
     opt_think_auto: "auto (跟随服务)", opt_think_off: "off (关闭思考)", opt_think_on: "on (开启思考)",
     lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
@@ -2140,7 +2241,7 @@ const I18N = {
     lbl_multi: "Multi-stamp per image (--multi-stamp)", lbl_texts: "Text fallback (comma-sep, optional)", ph_texts: "Leave empty to use image stamps only",
     sec_vlm: "VLM Model & Overlay Text", btn_model_opts: "⚙ Model Opts", btn_test_vlm: "Ping VLM",
     lbl_use_vlm: "Detect all overlaid text with VLM", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
-    lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_pad: "Box pad (px)",
+    lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_conc: "Concurrency", lbl_vlm_conc_tip: "Max concurrent VLM requests (1-32); requires server-side parallelism (e.g. llama.cpp --parallel / vLLM)", lbl_vlm_pad: "Box pad (px)",
     lbl_think_mode: "Thinking mode", lbl_think_budget: "Think Budget (-1 auto)",
     opt_think_auto: "auto (server default)", opt_think_off: "off (disable)", opt_think_on: "on (enable)",
     lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
@@ -2373,7 +2474,7 @@ const PERSIST_IDS = [
   "dirInput","dirOutput","dirDebug","dirStamps",
   "cfgMode","cfgCleanup","cfgLamaDevice","cfgMinS","cfgMaxS","cfgAng","cfgThr","cfgEdgeThr","cfgDilate",
   "cfgMaskThr","cfgCloseK","cfgOverwrite","cfgCopyUM","cfgDebug","cfgMulti","cfgTexts",
-  "cfgUseVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmPad",
+  "cfgUseVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmConcurrency","cfgVlmPad",
   "cfgVlmThinkMode","cfgVlmThinkBudget","cfgVlmMaxTokens","cfgVlmTemp","cfgVlmMaxSide","cfgVlmTimeout","cfgVlmImgFmt","cfgVlmExtra",
   "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter"
 ];
@@ -3021,6 +3122,7 @@ $("btnDiscoverStart").onclick = async () => {
     vlm_url: $("cfgVlmUrl").value,
     vlm_model: $("cfgVlmModel").value,
     vlm_timeout: parseFloat($("cfgVlmTimeout").value) || 60,
+    vlm_concurrency: Math.max(1, Math.min(32, parseInt($("cfgVlmConcurrency").value, 10) || 1)),
     vlm_max_tokens: vo.max_tokens,
     vlm_temperature: vo.temperature,
     vlm_think_mode: vo.think_mode,
@@ -3086,6 +3188,7 @@ $("btnStart").onclick = async () => {
     vlm_pad: parseInt($("cfgVlmPad").value, 10),
     vlm_max_side: (() => { const n = parseInt($("cfgVlmMaxSide").value, 10); return Number.isFinite(n) && n >= 0 ? n : 1600; })(),
     vlm_timeout: parseFloat($("cfgVlmTimeout").value) || 60,
+    vlm_concurrency: Math.max(1, Math.min(32, parseInt($("cfgVlmConcurrency").value, 10) || 1)),
     vlm_max_tokens: vo.max_tokens,
     vlm_temperature: vo.temperature,
     vlm_think_mode: vo.think_mode,

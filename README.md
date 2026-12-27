@@ -128,6 +128,7 @@ Key flags:
 | `--cleanup lama \| telea \| none` | Inpainting backend |
 | `--lama-device auto\|cuda:0\|cuda:1\|cpu` | Local LaMa compute device (`auto` prefers GPU VRAM; Web UI lists each detected GPU as `cuda:0`, `cuda:1`, etc., persisted in `.workbench_config.json`) |
 | `--vlm-url` / `--vlm-model` | OpenAI-compatible VLM endpoint and model name |
+| `--vlm-concurrency` | Max concurrent VLM requests (default `1`, range `1–32`; requires server-side parallelism such as llama.cpp `--parallel` or vLLM), applied to batch processing, verification, and template discovery |
 | `--vlm-think-mode auto\|off\|on` | Toggle `chat_template_kwargs.enable_thinking` |
 | `--vlm-think-budget -1\|0\|N` | Set `reasoning_budget` (`-1` omit, `0` disable, `>0` token cap) |
 | `--vlm-max-tokens` / `--vlm-temperature` | Output token limit (`1024`) and sampling temperature (`0.0`) |

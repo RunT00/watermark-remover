@@ -22,8 +22,8 @@ python tools/auto_discover_stamps.py --sample 24
 # Mine new variants from output/_unmatched.txt and keep raw crops in debug/_auto_discover/
 python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
 
-# Discover templates then automatically launch batch removal
-python tools/auto_discover_stamps.py --vlm-url http://127.0.0.1:8080/v1/chat/completions --vlm-model basalt-model --auto-run
+# Discover templates with concurrent VLM requests then automatically launch batch removal
+python tools/auto_discover_stamps.py --vlm-url http://127.0.0.1:8080/v1/chat/completions --vlm-model basalt-model --vlm-concurrency 4 --auto-run
 ```
 
 ## 3. `remove_watermark_batch.py` (Batch CLI / 批量去除命令行)
@@ -58,6 +58,7 @@ python tools/remove_watermark_batch.py --debug --copy-unmatched \
   --vlm-think-budget 0 \
   --vlm-max-tokens 1024 \
   --vlm-temperature 0.0 \
+  --vlm-concurrency 4 \
   --vlm-verify
 
 # Auto-save clean uniform-background VLM hits into stamps/ (deduped & hot-loaded mid-batch)

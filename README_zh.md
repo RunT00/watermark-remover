@@ -128,6 +128,7 @@ python tools/remove_watermark_batch.py --debug --copy-unmatched \
 | `--cleanup lama \| telea \| none` | 选择修补后端 |
 | `--lama-device auto\|cuda:0\|cuda:1\|cpu` | 本地 LaMa 计算设备（`auto` 自动优先显卡显存；网页端自动枚举每张显卡如 `cuda:0`、`cuda:1`，并持久化到 `.workbench_config.json`） |
 | `--vlm-url` / `--vlm-model` | OpenAI 兼容 VLM 接口地址与模型名 |
+| `--vlm-concurrency` | 最大并发 VLM 请求数（默认 `1`，范围 `1–32`；需服务端支持并发如 llama.cpp `--parallel` / vLLM），同时适用于批处理、验收复修与模板自动发现 |
 | `--vlm-think-mode auto\|off\|on` | 控制 `chat_template_kwargs.enable_thinking` |
 | `--vlm-think-budget -1\|0\|N` | 控制 `reasoning_budget`（`-1` 不传，`0` 关闭思考，`>0` 上限 token） |
 | `--vlm-max-tokens` / `--vlm-temperature` | 最大输出 token（默认 `1024`）与采样温度（默认 `0.0`） |

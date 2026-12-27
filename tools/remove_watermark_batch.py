@@ -55,9 +55,11 @@ import platform
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -1617,6 +1619,15 @@ def build_vlm_payload(
 
 _VLM_COOLDOWN_UNTIL = 0.0
 _VLM_COOLDOWN_MSG_PRINTED = False
+_VLM_COOLDOWN_LOCK = threading.Lock()
+
+
+def clamp_vlm_concurrency(val: object, max_val: int = 32) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, min(max_val, n))
 
 
 def _enhance_for_vlm_detection(img_bgr: np.ndarray) -> np.ndarray:
@@ -1655,9 +1666,10 @@ def vlm_chat_json(
 ) -> Optional[Dict[str, object]]:
     global _VLM_COOLDOWN_UNTIL, _VLM_COOLDOWN_MSG_PRINTED
     now = time.time()
-    if now < _VLM_COOLDOWN_UNTIL:
-        return None
-    _VLM_COOLDOWN_MSG_PRINTED = False
+    with _VLM_COOLDOWN_LOCK:
+        if now < _VLM_COOLDOWN_UNTIL:
+            return None
+        _VLM_COOLDOWN_MSG_PRINTED = False
 
     opts = vlm_opts or {}
     eff_max_tokens = int(opts.get("max_tokens", max_tokens) or max_tokens)
@@ -1715,9 +1727,13 @@ def vlm_chat_json(
             except Exception:
                 pass
             if any(k in err_body.lower() for k in ("ram low", "low memory", "oom", "out of memory")):
-                _VLM_COOLDOWN_UNTIL = time.time() + 12.0
-                if not _VLM_COOLDOWN_MSG_PRINTED:
-                    _VLM_COOLDOWN_MSG_PRINTED = True
+                should_log = False
+                with _VLM_COOLDOWN_LOCK:
+                    _VLM_COOLDOWN_UNTIL = time.time() + 12.0
+                    if not _VLM_COOLDOWN_MSG_PRINTED:
+                        _VLM_COOLDOWN_MSG_PRINTED = True
+                        should_log = True
+                if should_log:
                     print("  [VLM low-RAM cooldown 12s] Lower server --resident-budget-gib, disable thinking, or reduce max_side")
                 return None
             if e.code >= 500 and attempt == 0:
@@ -1729,7 +1745,8 @@ def vlm_chat_json(
             if attempt == 0 and isinstance(e, TimeoutError):
                 continue
             if "10061" in str(e) or "Connection refused" in str(e):
-                _VLM_COOLDOWN_UNTIL = time.time() + 10.0
+                with _VLM_COOLDOWN_LOCK:
+                    _VLM_COOLDOWN_UNTIL = time.time() + 10.0
             print(f"  [VLM error] {e}")
             return None
     return None
@@ -2162,6 +2179,27 @@ def vlm_verify_patch(
     return False, full_boxes
 
 
+def vlm_verify_boxes(
+    img_bgr: np.ndarray,
+    boxes: Sequence[Tuple[int, int, int, int]],
+    url: str,
+    model: str,
+    timeout: float = 60.0,
+    vlm_opts: Optional[Dict[str, object]] = None,
+    concurrency: int = 1,
+) -> List[Tuple[Tuple[int, int, int, int], bool, List[Tuple[int, int, int, int]]]]:
+    """Verify multiple repaired boxes, optionally in parallel, preserving original box order."""
+    box_list = list(boxes)
+    if not box_list:
+        return []
+    eff_conc = min(clamp_vlm_concurrency(concurrency), len(box_list))
+    if eff_conc <= 1:
+        return [(b, *vlm_verify_patch(img_bgr, b, url, model, timeout, vlm_opts=vlm_opts)) for b in box_list]
+    with ThreadPoolExecutor(max_workers=eff_conc) as ex:
+        futs = [ex.submit(vlm_verify_patch, img_bgr, b, url, model, timeout, vlm_opts) for b in box_list]
+        return [(b, *f.result()) for b, f in zip(box_list, futs)]
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Multi-template semi-transparent watermark batch remover v3.0")
     p.add_argument("input", nargs="?", help="Input image or folder (default: ./input)")
@@ -2201,6 +2239,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vlm-jpeg-quality", type=int, default=90, help="JPEG quality for VLM (default: 90)")
     p.add_argument("--vlm-pad", type=int, default=12, help="VLM box padding in pixels (default: 12)")
     p.add_argument("--vlm-timeout", type=float, default=60.0, help="Per-request VLM timeout in seconds (default: 60)")
+    p.add_argument("--vlm-concurrency", type=int, default=1, help="Max concurrent VLM requests (default: 1, range: 1-32)")
     p.add_argument("--vlm-max-tokens", type=int, default=1024, help="VLM max output tokens (default: 1024)")
     p.add_argument("--vlm-temperature", type=float, default=0.0, help="VLM sampling temperature (default: 0.0)")
     p.add_argument("--vlm-think-mode", choices=["auto", "off", "on"], default="auto", help="Thinking toggle: auto / off / on")
@@ -2264,6 +2303,9 @@ def main() -> int:
 
     same_dir_mode = (not in_path.is_file()) and (out_dir.resolve() == in_path.resolve())
     lama_box: List[object] = [None]
+    lama_lock = threading.Lock()
+    stamps_lock = threading.Lock()
+    stats_lock = threading.Lock()
     skipped_cnt = 0
     vlm_fallback_cnt = 0
     vlm_retry_cnt = 0
@@ -2271,11 +2313,25 @@ def main() -> int:
     matched_stats: Dict[str, int] = {}
     unmatched_records: List[Tuple[str, str]] = []
     stamp_hint_names = [st.name for st in stamps]
+    vlm_concurrency = clamp_vlm_concurrency(args.vlm_concurrency)
+    vlm_opts = {
+        "max_tokens": args.vlm_max_tokens,
+        "temperature": args.vlm_temperature,
+        "think_mode": args.vlm_think_mode,
+        "think_budget": args.vlm_think_budget,
+        "extra_json": args.vlm_extra_json,
+        "img_format": args.vlm_img_format,
+        "img_quality": args.vlm_jpeg_quality,
+    }
     if args.vlm_url:
-        print(f"[VLM] Enabled: {args.vlm_model} @ {args.vlm_url} (verify={'ON' if args.vlm_verify else 'OFF'})")
+        print(
+            f"[VLM] Enabled: {args.vlm_model} @ {args.vlm_url} "
+            f"(verify={'ON' if args.vlm_verify else 'OFF'}, concurrency={vlm_concurrency})"
+        )
 
     print(f"\nStarting batch: {len(images)} images | stamps={len(stamps)} | out={out_arg} | {args.mode}/{args.cleanup}\n")
 
+    pending_items: List[Tuple[int, Path, Path, Path, str, Path]] = []
     for idx, img_path in enumerate(images, 1):
         if single_file_out:
             out_path = out_arg
@@ -2298,19 +2354,31 @@ def main() -> int:
             print(f"[{idx}/{len(images)}] [Skip] {rel_key} (exists in output; pass --overwrite to reprocess)")
             skipped_cnt += 1
             continue
+        pending_items.append((idx, img_path, out_path, copy_path, rel_key, dbg_path))
 
+    use_pool = bool(args.vlm_url and vlm_concurrency > 1 and len(pending_items) > 1)
+    verify_conc = 1 if use_pool else vlm_concurrency
+
+    def _process_one(item: Tuple[int, Path, Path, Path, str, Path]) -> None:
+        nonlocal skipped_cnt, vlm_fallback_cnt, vlm_retry_cnt, stamp_hint_names
+        idx, img_path, out_path, copy_path, rel_key, dbg_path = item
         img = imread_unicode(img_path)
         if img is None:
             print(f"[{idx}/{len(images)}] [Skip] Unable to read: {rel_key}")
-            skipped_cnt += 1
-            continue
+            with stats_lock:
+                skipped_cnt += 1
+            return
 
         H, W = img.shape[:2]
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         hp_cache: Dict[float, np.ndarray] = {}
 
+        with stamps_lock:
+            stamps_snap = list(stamps)
+            hints_snap = list(stamp_hint_names)
+
         selected, best_overall = select_candidates_for_image(
-            gray, stamps, fallback_texts, font_info, args, hp_cache
+            gray, stamps_snap, fallback_texts, font_info, args, hp_cache
         )
 
         if not selected:
@@ -2321,15 +2389,6 @@ def main() -> int:
 
             # When OpenCV misses, optionally detect overlaid text via VLM
             if args.vlm_url:
-                vlm_opts = {
-                    "max_tokens": args.vlm_max_tokens,
-                    "temperature": args.vlm_temperature,
-                    "think_mode": args.vlm_think_mode,
-                    "think_budget": args.vlm_think_budget,
-                    "extra_json": args.vlm_extra_json,
-                    "img_format": args.vlm_img_format,
-                    "img_quality": args.vlm_jpeg_quality,
-                }
                 cand_box = None
                 if best_overall is not None and best_overall.best_info[0] > 0.18 and best_overall.best_info[4][0] > 0:
                     bl, bw = best_overall.best_info[3], best_overall.best_info[4]
@@ -2337,14 +2396,15 @@ def main() -> int:
                 vlm_items = vlm_detect_watermarks_labeled(
                     img, args.vlm_url, args.vlm_model,
                     max_side=args.vlm_max_side, timeout=args.vlm_timeout,
-                    hint_names=stamp_hint_names, candidate_box=cand_box, vlm_opts=vlm_opts,
+                    hint_names=hints_snap, candidate_box=cand_box, vlm_opts=vlm_opts,
                 )
                 vlm_boxes = [b for b, _ in vlm_items]
                 if vlm_boxes:
                     if args.vlm_save_stamps:
-                        new_sts = try_save_vlm_stamps(img, vlm_items, stamps_dir, stamps)
-                        if new_sts:
-                            stamp_hint_names = [st.name for st in stamps]
+                        with stamps_lock:
+                            new_sts = try_save_vlm_stamps(img, vlm_items, stamps_dir, stamps)
+                            if new_sts:
+                                stamp_hint_names = [st.name for st in stamps]
                     vlm_mask = np.zeros(gray.shape, dtype=np.uint8)
                     vis_v = img.copy()
                     padded_boxes: List[Tuple[int, int, int, int]] = []
@@ -2360,32 +2420,42 @@ def main() -> int:
                             cv2.rectangle(vis_v, (px1, py1), (px2, py2), (0, 165, 255), 2)
                             cv2.putText(vis_v, "VLM", (max(2, px1), max(14, py1 - 4)),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 165, 255), 1, cv2.LINE_AA)
-                    out_u8 = inpaint_region(img.copy(), vlm_mask, args.cleanup, lama_box, lama_device=args.lama_device)
+                    with lama_lock:
+                        out_u8 = inpaint_region(img.copy(), vlm_mask, args.cleanup, lama_box, lama_device=args.lama_device)
                     flagged = False
                     if args.vlm_verify:
-                        for pb in padded_boxes:
-                            is_clean, res_boxes = vlm_verify_patch(out_u8, pb, args.vlm_url, args.vlm_model, args.vlm_timeout, vlm_opts=vlm_opts)
-                            if not is_clean:
-                                rmask = np.zeros(gray.shape, dtype=np.uint8)
+                        checks = vlm_verify_boxes(
+                            out_u8, padded_boxes, args.vlm_url, args.vlm_model,
+                            args.vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                        )
+                        bad_items = [(pb, res_boxes) for pb, is_clean, res_boxes in checks if not is_clean]
+                        if bad_items:
+                            rmask = np.zeros(gray.shape, dtype=np.uint8)
+                            for _, res_boxes in bad_items:
                                 for rb in res_boxes:
-                                    # Retry also uses stroke-level masks to avoid over-blurring
                                     rmask = cv2.bitwise_or(rmask, build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
+                            with lama_lock:
                                 out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box, lama_device=args.lama_device)
-                                vlm_retry_cnt += 1
-                                still_ok, _ = vlm_verify_patch(out_u8, pb, args.vlm_url, args.vlm_model, args.vlm_timeout, vlm_opts=vlm_opts)
-                                if not still_ok:
-                                    flagged = True
+                            with stats_lock:
+                                vlm_retry_cnt += len(bad_items)
+                            rechecks = vlm_verify_boxes(
+                                out_u8, [pb for pb, _ in bad_items], args.vlm_url, args.vlm_model,
+                                args.vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                            )
+                            if any(not ok for _, ok, _ in rechecks):
+                                flagged = True
                     imwrite_unicode(out_path, out_u8)
                     if args.debug:
                         imwrite_unicode(dbg_path, vis_v)
-                    vlm_fallback_cnt += 1
-                    matched_stats["VLM"] = matched_stats.get("VLM", 0) + 1
+                    with stats_lock:
+                        vlm_fallback_cnt += 1
+                        matched_stats["VLM"] = matched_stats.get("VLM", 0) + 1
+                        if flagged:
+                            review_records.append(rel_key)
                     note = " [review]" if flagged else ""
-                    if flagged:
-                        review_records.append(rel_key)
                     print(f"[{idx}/{len(images)}] [VLM] {rel_key} | boxes={len(padded_boxes)}{note} | ({diag}) -> {out_path}")
                     _free_mem_if_needed(hp_cache, img.shape)
-                    continue
+                    return
 
             if best_overall is not None and args.debug and b_sc > 0 and b_wh[0] > 0:
                 vis_u = img.copy()
@@ -2400,8 +2470,9 @@ def main() -> int:
                 print(f"[{idx}/{len(images)}] [Unmatched-copied] {rel_key} | {diag} -> {copy_path}")
             else:
                 print(f"[{idx}/{len(images)}] [Unmatched] {rel_key} | {diag}")
-            unmatched_records.append((rel_key, diag))
-            continue
+            with stats_lock:
+                unmatched_records.append((rel_key, diag))
+            return
 
         # Complete lattice & clipped-edge hits per matched template, then deduplicate by center
         all_hits: List[Tuple[str, Hit]] = []
@@ -2409,11 +2480,13 @@ def main() -> int:
         grid_total, edge_total = 0, 0
         for cand in selected:
             used_labels.append(cand.label)
-            matched_stats[cand.label] = matched_stats.get(cand.label, 0) + 1
+            with stats_lock:
+                matched_stats[cand.label] = matched_stats.get(cand.label, 0) + 1
             if cand.stamp_obj is not None:
                 # Cache best scale/angle to speed up subsequent images of the same series
-                cand.stamp_obj.hint_scale = cand.best_info[1]
-                cand.stamp_obj.hint_angle = cand.best_info[2]
+                with stamps_lock:
+                    cand.stamp_obj.hint_scale = cand.best_info[1]
+                    cand.stamp_obj.hint_angle = cand.best_info[2]
 
             extra_hits, gc, ec = complete_grid_and_edge_hits(
                 gray,
@@ -2447,7 +2520,7 @@ def main() -> int:
         vis = img.copy()
         ok_cnt, inp_cnt = 0, 0
 
-        stamp_map = {st.name: st for st in stamps}
+        stamp_map = {st.name: st for st in stamps_snap}
         for lbl_name, (sc, x, y, tpl, _, _, src_tag) in all_hits:
             th, tw = tpl.shape
             # Auto close kernel: dense solid corner logos use 15x15 convex hull to fill letter gaps and avoid LaMa speckles
@@ -2507,24 +2580,38 @@ def main() -> int:
 
         out_u8 = np.clip(out, 0, 255).astype(np.uint8)
         if int(np.count_nonzero(repair_mask)) > 0:
-            out_u8 = inpaint_region(out_u8, repair_mask, args.cleanup, lama_box, lama_device=args.lama_device)
+            with lama_lock:
+                out_u8 = inpaint_region(out_u8, repair_mask, args.cleanup, lama_box, lama_device=args.lama_device)
 
         flagged = False
         if args.vlm_url and args.vlm_verify and all_hits:
-            for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]:
-                hb = (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
-                is_clean, res_boxes = vlm_verify_patch(out_u8, hb, args.vlm_url, args.vlm_model, args.vlm_timeout)
-                if not is_clean:
-                    rmask = np.zeros(gray.shape, dtype=np.uint8)
+            hboxes = [
+                (max(0, hx), max(0, hy), min(W, hx + htpl.shape[1]), min(H, hy + htpl.shape[0]))
+                for _, (_, hx, hy, htpl, _, _, _) in all_hits[:6]
+            ]
+            checks = vlm_verify_boxes(
+                out_u8, hboxes, args.vlm_url, args.vlm_model,
+                args.vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+            )
+            bad_items = [(hb, res_boxes) for hb, is_clean, res_boxes in checks if not is_clean]
+            if bad_items:
+                rmask = np.zeros(gray.shape, dtype=np.uint8)
+                for _, res_boxes in bad_items:
                     for rx1, ry1, rx2, ry2 in res_boxes:
                         cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
+                with lama_lock:
                     out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box, lama_device=args.lama_device)
-                    vlm_retry_cnt += 1
-                    still_ok, _ = vlm_verify_patch(out_u8, hb, args.vlm_url, args.vlm_model, args.vlm_timeout)
-                    if not still_ok:
-                        flagged = True
+                with stats_lock:
+                    vlm_retry_cnt += len(bad_items)
+                rechecks = vlm_verify_boxes(
+                    out_u8, [hb for hb, _ in bad_items], args.vlm_url, args.vlm_model,
+                    args.vlm_timeout, vlm_opts=vlm_opts, concurrency=verify_conc,
+                )
+                if any(not ok for _, ok, _ in rechecks):
+                    flagged = True
             if flagged:
-                review_records.append(rel_key)
+                with stats_lock:
+                    review_records.append(rel_key)
 
         imwrite_unicode(out_path, out_u8)
         if args.debug:
@@ -2537,6 +2624,25 @@ def main() -> int:
             f"hits={len(all_hits)} (grid+{grid_total}, edge+{edge_total}) | "
             f"unblend={ok_cnt}, inpaint={inp_cnt}{note} -> {out_path}"
         )
+
+    if use_pool:
+        with ThreadPoolExecutor(max_workers=vlm_concurrency) as ex:
+            it = iter(pending_items)
+            in_flight = set()
+            while True:
+                while len(in_flight) < vlm_concurrency:
+                    try:
+                        in_flight.add(ex.submit(_process_one, next(it)))
+                    except StopIteration:
+                        break
+                if not in_flight:
+                    break
+                done_set, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                for f in done_set:
+                    f.result()
+    else:
+        for item in pending_items:
+            _process_one(item)
 
     # Write unmatched and review lists
     if not single_file_out:

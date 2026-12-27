@@ -37,6 +37,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -493,6 +494,7 @@ def discover_stamps(
     save_crops_dir: Optional[Path] = None,
     timeout: float = 60.0,
     vlm_opts: Optional[Dict[str, object]] = None,
+    vlm_concurrency: int = 1,
     log_cb: Optional[Callable[[str], None]] = None,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, object]:
@@ -507,27 +509,64 @@ def discover_stamps(
         log("[Error] No images found to sample.")
         return {"ok": False, "saved": [], "skipped_dup": [], "scanned": 0, "crops": 0, "clusters": 0}
 
-    log(f"[Discover] Sampling {len(paths)} images | VLM={vlm_model} @ {vlm_url}")
+    eff_conc = rwb.clamp_vlm_concurrency(vlm_concurrency)
+    log(f"[Discover] Sampling {len(paths)} images | VLM={vlm_model} @ {vlm_url} (concurrency={eff_conc})")
     all_crops: List[DiscoveredCrop] = []
     t0 = time.perf_counter()
 
-    for idx, p in enumerate(paths, 1):
-        if stop_check is not None and stop_check():
-            log("[Discover] Stopped on request.")
-            break
+    def _scan_one(idx: int, p: Path) -> Tuple[int, Path, List[DiscoveredCrop]]:
         im = rwb.imread_unicode(p)
         if im is None:
-            continue
+            return idx, p, []
         found = scan_image_with_vlm(
             im, p, vlm_url, vlm_model, timeout=timeout,
             scan_edges=scan_edges, scan_center=scan_center, vlm_opts=vlm_opts,
         )
-        if found:
-            c0 = found[0]
-            log(f"  [{idx}/{len(paths)}] Hit {p.name}: text={c0.text or '?'} style={c0.style} box={c0.box} q={c0.quality:.1f}")
+        return idx, p, found
+
+    results_by_idx: List[Tuple[int, List[DiscoveredCrop]]] = []
+    if eff_conc > 1 and len(paths) > 1:
+        with ThreadPoolExecutor(max_workers=eff_conc) as ex:
+            it = iter(enumerate(paths, 1))
+            in_flight = set()
+            stopped = False
+            while True:
+                while not stopped and len(in_flight) < eff_conc:
+                    if stop_check is not None and stop_check():
+                        log("[Discover] Stopped on request.")
+                        stopped = True
+                        break
+                    try:
+                        idx, p = next(it)
+                    except StopIteration:
+                        break
+                    in_flight.add(ex.submit(_scan_one, idx, p))
+                if not in_flight:
+                    break
+                done_set, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                for f in done_set:
+                    idx, p, found = f.result()
+                    if found:
+                        c0 = found[0]
+                        log(f"  [{idx}/{len(paths)}] Hit {p.name}: text={c0.text or '?'} style={c0.style} box={c0.box} q={c0.quality:.1f}")
+                        results_by_idx.append((idx, found))
+                    else:
+                        log(f"  [{idx}/{len(paths)}] Miss {p.name}")
+        results_by_idx.sort(key=lambda t: t[0])
+        for _, found in results_by_idx:
             all_crops.extend(found)
-        else:
-            log(f"  [{idx}/{len(paths)}] Miss {p.name}")
+    else:
+        for idx, p in enumerate(paths, 1):
+            if stop_check is not None and stop_check():
+                log("[Discover] Stopped on request.")
+                break
+            _, _, found = _scan_one(idx, p)
+            if found:
+                c0 = found[0]
+                log(f"  [{idx}/{len(paths)}] Hit {p.name}: text={c0.text or '?'} style={c0.style} box={c0.box} q={c0.quality:.1f}")
+                all_crops.extend(found)
+            else:
+                log(f"  [{idx}/{len(paths)}] Miss {p.name}")
 
     if not all_crops:
         log("[Discover] No watermark candidates found.")
@@ -603,6 +642,7 @@ def main() -> int:
     p.add_argument("--vlm-url", default="http://127.0.0.1:8080/v1/chat/completions", help="OpenAI-compatible VLM endpoint URL")
     p.add_argument("--vlm-model", default="basalt-model", help="VLM model name (default: basalt-model)")
     p.add_argument("--vlm-timeout", type=float, default=60.0, help="Per-request VLM timeout in seconds")
+    p.add_argument("--vlm-concurrency", type=int, default=1, help="Max concurrent VLM requests (default: 1, range: 1-32)")
     p.add_argument("--min-images", type=int, default=2, help="Min distinct images required to promote a cluster (default: 2)")
     p.add_argument("--save-singles", action="store_true", help="Allow single-image clusters to be saved (use with caution)")
     p.add_argument("--min-cc", type=float, default=0.62, help="Minimum intra-cluster alignment correlation (default: 0.62)")
@@ -633,6 +673,7 @@ def main() -> int:
         scan_center=args.scan_center,
         save_crops_dir=crops_dir,
         timeout=args.vlm_timeout,
+        vlm_concurrency=args.vlm_concurrency,
     )
     if args.auto_run and res.get("ok"):
         batch_script = str(Path(__file__).resolve().parent / "remove_watermark_batch.py")
