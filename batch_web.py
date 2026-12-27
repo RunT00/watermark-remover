@@ -2641,12 +2641,15 @@ def make_handler(mgr: BatchManager):
             return
 
         def _send(self, code: int, data: bytes, ctype: str) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def _send_json(self, code: int, obj: object) -> None:
             self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
@@ -2672,15 +2675,18 @@ def make_handler(mgr: BatchManager):
                 sub_path = parsed.path[4:]  # keep leading /
                 wb = mgr.ensure_fix_wb(reload=False)
                 def _sb(code: int, data: bytes, ctype: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
-                    self.send_response(code)
-                    self.send_header("Content-Type", ctype)
-                    self.send_header("Content-Length", str(len(data)))
-                    self.send_header("Cache-Control", "no-store")
-                    if extra_headers:
-                        for k, v in extra_headers.items():
-                            self.send_header(k, v)
-                    self.end_headers()
-                    self.wfile.write(data)
+                    try:
+                        self.send_response(code)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "no-store")
+                        if extra_headers:
+                            for k, v in extra_headers.items():
+                                self.send_header(k, v)
+                        self.end_headers()
+                        self.wfile.write(data)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        return
                 if fg.handle_fix_get(wb, sub_path, qs, _sb, self._send_json, api_base="/fix"):
                     return
                 self._send(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain")
