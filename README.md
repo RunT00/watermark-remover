@@ -11,7 +11,7 @@ A lightweight toolkit for batch-removing **semi-transparent watermarks and digit
 
 - **Resume by default**: `input/`, `stamps/`, `output/`, and `debug/` are isolated automatically. Existing finished outputs (and copied unmatched files when `--copy-unmatched` is enabled) are skipped unless `--overwrite` is set. Clicking **Stop** finishes the current image safely before exiting.
 - **Unified dual-tab web workbench (`batch_web.py` + `start_batch_web.bat`)**: Zero extra pip dependencies (`http.server` + single-file HTML5). Combines **Batch** and **Fix Tool** under one port (`127.0.0.1:8766`), sharing a single `SimpleLama` instance, with **ZH / EN** language toggle, top **Refresh** button, automatic disk persistence of preferences (`.workbench_config.json`, gitignored), lightbox split-compare, and one-click **Open in Fix Tool →** navigation.
-- **All overlaid text vs. scene text (VLM)**: Works with any OpenAI-compatible / llama.cpp / Basalt / vLLM endpoint. Runs a full-image pass first (plus a **CLAHE contrast-enhanced** second pass for very faint low-contrast watermarks) to catch mid-image handles, multi-line notices, attached flat icons, tiled watermarks, and wide banners while ignoring real scene text on objects. Falls back to candidate crops and tight corner crops with **edge-touch auto-expansion**, builds **stroke-level inpainting masks** inside VLM boxes (so edges and textures never blur into solid-rect mush), adds HTTP 500 retry, **RAM-low cooldown**, optional post-inpaint verification (`output/_review.txt`), and configurable **model / thinking mode / think budget / max tokens / temperature / extra JSON** options.
+- **All overlaid text vs. scene text (VLM)**: Works with any OpenAI-compatible / llama.cpp / Basalt / vLLM endpoint. Runs a full-image pass first (plus a **CLAHE contrast-enhanced** second pass for very faint low-contrast watermarks) to catch mid-image handles, multi-line notices, attached flat icons, tiled watermarks, and wide banners while ignoring real scene text on objects. Falls back to candidate crops and tight corner crops with **edge-touch auto-expansion**, builds **stroke-level inpainting masks** inside VLM boxes (so edges and textures never blur into solid-rect mush), adds HTTP 500 retry, **RAM-low cooldown**, optional post-inpaint verification (`debug/_review.txt`), and configurable **model / thinking mode / think budget / max tokens / temperature / extra JSON** options.
 - **Cold-start template discovery (`auto_discover_stamps.py`)**: Samples images with VLM tight crops, merges multi-line boxes, double-clusters by normalized text + geometric alignment correlation, promotes clusters appearing in `>= 2` distinct images, deduplicates against `stamps/`, and extracts sharp transparent RGBA stamps (`clean-ramp` on uniform backgrounds or multi-image median fusion).
 - **Sparse template matching & rigid lattice completion**: For sparse stamps (`fill_ratio < 8%`), automatically searches using the dense core while verifying and erasing with the full template. High-precision lattices (`>= 6` inliers, mean error `<= 2.5px`) complete clipped edges and glare spots unconditionally.
 - **Damage-free inpainting**: Variance guard prevents fake `1.000` matches on flat patches; `SimpleLama` stays resident across the entire batch (and both web tabs), automatically splits far-apart mask clusters into independent local `512×512` crops (avoiding giant 4K union boxes), pads with `BORDER_REPLICATE` to multiples of 8, and composites strictly where `mask > 0`.
@@ -43,8 +43,8 @@ Local working directories (all gitignored):
 - `input/` — source images (subdirectories supported)
 - `stamps/` — watermark templates (transparent RGBA PNG preferred)
 - `raw_stamps/` — cropped screenshots from different backgrounds for `merge_stamps.py`
-- `output/` — cleaned outputs, `_unmatched.txt`, and `_review.txt`
-- `debug/` — annotated detection frames and extracted template previews (`--debug`)
+- `output/` — cleaned images only
+- `debug/` — annotated detection frames, extracted template previews (`--debug`), `_unmatched.txt`, and `_review.txt`
 
 ## Installation
 
@@ -88,7 +88,7 @@ Open `http://127.0.0.1:8766/` to:
 
 ```bash
 python tools/auto_discover_stamps.py --sample 24
-python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
+python tools/auto_discover_stamps.py --unmatched-file ./debug/_unmatched.txt --sample 30 --save-crops
 python tools/auto_discover_stamps.py --auto-run
 ```
 
@@ -136,7 +136,7 @@ Key flags:
 | `--vlm-img-format` / `--vlm-jpeg-quality` | VLM image encoding (`jpg` or lossless `png`) and JPEG quality (`90`–`95`) |
 | `--vlm-extra-json '{"top_p":0.9}'` | Merge extra server-specific JSON fields into the request body |
 | `--vlm-save-stamps` | Auto-extract clean uniform-bg VLM hits into `stamps/` (deduped & hot-loaded) |
-| `--vlm-verify` | Post-inpaint check; retries once on residual spots, logs persistent issues to `output/_review.txt` |
+| `--vlm-verify` | Post-inpaint check; retries once on residual spots, logs persistent issues to `debug/_review.txt` |
 
 ### 4. Standalone Fix Tool
 

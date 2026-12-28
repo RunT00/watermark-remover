@@ -274,6 +274,7 @@ class BatchManager:
         with self.lock:
             if self.fix_wb is None:
                 images, stamps, out_dir, st_dir = self._load_fix_assets()
+                dbg_dir = self.last_dirs["debug"]
                 self.fix_wb = fg.WorkbenchState(
                     images=images,
                     stamps=stamps,
@@ -283,12 +284,20 @@ class BatchManager:
                     base_input_dir=out_dir if out_dir.is_dir() else None,
                     shared_lama_box=self.lama_box,
                     stamps_dir=st_dir,
+                    unmatched_file=dbg_dir / "_unmatched.txt",
                 )
                 return self.fix_wb
             wb = self.fix_wb
         if reload:
             images, stamps, out_dir, _ = self._load_fix_assets()
-            wb.reload_files(images, stamps, base_input_dir=out_dir if out_dir.is_dir() else None, preferred_name=preferred_name)
+            dbg_dir = self.last_dirs["debug"]
+            wb.reload_files(
+                images,
+                stamps,
+                base_input_dir=out_dir if out_dir.is_dir() else None,
+                preferred_name=preferred_name,
+                unmatched_file=dbg_dir / "_unmatched.txt",
+            )
         return wb
 
     def _count_images_in_dir(self, root_dir: Path, exclude_dirs: List[Path]) -> Tuple[int, str]:
@@ -1059,9 +1068,13 @@ class BatchManager:
                 "img_quality": int(cfg.get("vlm_img_quality", 90) or 90),
             }
 
-            um_file = (out_dir / "_unmatched.txt") if use_unmatched else None
+            um_file: Optional[Path] = None
+            if use_unmatched:
+                dbg_um = dbg_dir / "_unmatched.txt"
+                legacy_um = out_dir / "_unmatched.txt"
+                um_file = dbg_um if dbg_um.exists() else legacy_um
             if use_unmatched and (um_file is None or not um_file.exists()):
-                self._append_log(f"[Discover] Unmatched list not found: {um_file}")
+                self._append_log(f"[Discover] Unmatched list not found: {dbg_dir / '_unmatched.txt'}")
                 summary = {"ok": False, "error": "_unmatched.txt not found"}
                 return
             crops_dir = (dbg_dir / "_auto_discover") if save_crops else None
@@ -1736,16 +1749,16 @@ class BatchManager:
                         break
                     _process_task(task)
 
-            # Write summary lists
-            unmatched_log = out_dir / "_unmatched.txt"
+            # Write summary lists into debug/ so output/ stays pure images
+            unmatched_log = dbg_dir / "_unmatched.txt"
             if unmatched_records:
-                out_dir.mkdir(parents=True, exist_ok=True)
+                dbg_dir.mkdir(parents=True, exist_ok=True)
                 unmatched_log.write_text("\n".join(f"{n}\t{d}" for n, d in unmatched_records) + "\n", encoding="utf-8")
             elif unmatched_log.exists():
                 unmatched_log.unlink()
-            review_log = out_dir / "_review.txt"
+            review_log = dbg_dir / "_review.txt"
             if review_records:
-                out_dir.mkdir(parents=True, exist_ok=True)
+                dbg_dir.mkdir(parents=True, exist_ok=True)
                 review_log.write_text("\n".join(review_records) + "\n", encoding="utf-8")
             elif review_log.exists():
                 review_log.unlink()
@@ -2144,7 +2157,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
             <div class="field"><label data-i18n="lbl_disc_sample">Samples (0=all)</label><input type="number" id="discSample" value="24" min="0" /></div>
             <div class="field"><label data-i18n="lbl_disc_min">Min images</label><input type="number" id="discMinImgs" value="2" min="1" /></div>
           </div>
-          <label class="chk"><span data-i18n="lbl_disc_um">Scan _unmatched.txt only</span><input type="checkbox" id="discUnmatched" /></label>
+          <label class="chk"><span data-i18n="lbl_disc_um">Scan debug/_unmatched.txt only</span><input type="checkbox" id="discUnmatched" /></label>
           <label class="chk"><span data-i18n="lbl_disc_crops">Save crops to debug/</span><input type="checkbox" id="discSaveCrops" /></label>
           <label class="chk"><span data-i18n="lbl_disc_center">Scan center fallback</span><input type="checkbox" id="discCenter" /></label>
           <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">Run VLM Auto-Discovery</button>
@@ -2323,7 +2336,7 @@ const I18N = {
     dir_not_dir: "不是目录", dir_read_err: "读取失败", dir_load_err: "全部读取失败",
     dir_tip_auto: "目录尚未创建，运行任务时会自动创建", dir_tip_input_excl: "（已排除 output/debug/stamps）",
     sec_stamps: "水印模板", btn_discover: "🤖 自动发现", btn_discover_tip: "调用 VLM 自动发现并提取透明水印模板", btn_upload: "+ 上传",
-    lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 output/_unmatched.txt",
+    lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 debug/_unmatched.txt",
     lbl_disc_crops: "保存裁块到 debug/", lbl_disc_center: "未命中时加扫中心", btn_disc_start: "开始 VLM 自动发现模板",
     sec_params: "匹配与修补参数", lbl_mode: "修补模式", lbl_cleanup: "修补后端",
     opt_mode_inpaint: "inpaint (推荐)", opt_mode_auto: "auto (逆混合优先)",
@@ -2375,7 +2388,7 @@ const I18N = {
     dir_not_dir: "Not a dir", dir_read_err: "Read error", dir_load_err: "All failed",
     dir_tip_auto: "Folder does not exist yet; it will be created automatically when running", dir_tip_input_excl: " (excludes output/debug/stamps)",
     sec_stamps: "Templates", btn_discover: "🤖 Discover", btn_discover_tip: "Auto-discover & extract transparent templates with VLM", btn_upload: "+ Upload",
-    lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan _unmatched.txt only",
+    lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan debug/_unmatched.txt only",
     lbl_disc_crops: "Save crops to debug/", lbl_disc_center: "Scan center fallback", btn_disc_start: "Run VLM Auto-Discovery",
     sec_params: "Matching & Inpainting", lbl_mode: "Mode", lbl_cleanup: "Backend",
     opt_mode_inpaint: "inpaint (recommended)", opt_mode_auto: "auto (unblend first)",

@@ -651,6 +651,7 @@ class WorkbenchState:
         base_input_dir: Optional[Path],
         shared_lama_box: Optional[List[object]] = None,
         stamps_dir: Optional[Path] = None,
+        unmatched_file: Optional[Path] = None,
     ):
         self.images = images
         self.stamps = stamps
@@ -659,6 +660,7 @@ class WorkbenchState:
         self.out_override = out_override
         self.base_input_dir = base_input_dir
         self.stamps_dir = stamps_dir or (Path.cwd() / "stamps")
+        self.unmatched_file = unmatched_file
         self.token = secrets.token_hex(16)
         self.lock = threading.Lock()
         self.lama_box: List[object] = shared_lama_box if shared_lama_box is not None else [None]
@@ -689,12 +691,18 @@ class WorkbenchState:
 
     def _load_unmatched_locked(self) -> None:
         self.unmatched_set.clear()
+        candidates: List[Path] = []
+        if self.unmatched_file is not None:
+            candidates.append(self.unmatched_file)
         if self.base_input_dir is not None:
-            um_file = self.base_input_dir / "_unmatched.txt"
+            candidates.append(self.base_input_dir.parent / "debug" / "_unmatched.txt")
+            candidates.append(self.base_input_dir / "_unmatched.txt")
+        for um_file in candidates:
             if um_file.exists():
                 for line in um_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                     if line.strip():
                         self.unmatched_set.add(line.split("\t", 1)[0].strip().replace("\\", "/"))
+                break
 
     def reload_files(
         self,
@@ -702,6 +710,7 @@ class WorkbenchState:
         stamps: List[StampTemplate],
         base_input_dir: Optional[Path] = None,
         preferred_name: Optional[str] = None,
+        unmatched_file: Optional[Path] = None,
     ) -> None:
         with self.lock:
             cur_name = preferred_name
@@ -711,6 +720,8 @@ class WorkbenchState:
             self.stamps = stamps
             if base_input_dir is not None:
                 self.base_input_dir = base_input_dir
+            if unmatched_file is not None:
+                self.unmatched_file = unmatched_file
             self._load_unmatched_locked()
             self._mask_cache.clear()
             self._stamp_thumb_cache.clear()

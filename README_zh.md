@@ -11,7 +11,7 @@
 
 - **默认支持断点续跑**：`input/`、`stamps/`、`output/`、`debug/` 自动隔离；`output/` 中已存在成品（以及开启 `--copy-unmatched` 时已复制的未匹配文件）会自动跳过，除非开启 `--overwrite`。点击「停止任务」会安全处理完当前张后再退出，不留残损文件。
 - **统一双 Tab 网页工作台 (`batch_web.py` + `start_batch_web.bat`)**：零额外 pip 依赖（`http.server` + 单文件 HTML5）。将 **批量处理** 与 **手动补刀** 整合在同一个端口（`127.0.0.1:8766`），共享同一个 `SimpleLama` 模型实例；支持顶部 **中文 / EN 语言切换**（自动同步到补刀 Tab）、**↻ 刷新** 实时重扫目录与清缓存、配置自动持久化到磁盘（`.workbench_config.json`，已加入 `.gitignore`）、弹窗分屏对比及 **「送去补刀 →」** 一键直达。
-- **全图叠加文字 vs 实景文字 (VLM)**：兼容 OpenAI / llama.cpp / Basalt / vLLM 接口。先做一次全图扫描（未命中时自动加跑一轮 **CLAHE 局部对比度增强图** 专抓极浅低对比水印），一次命中中段 `@账号`、底部多行声明、附着扁平小图标、平铺弱水印与宽横幅，并**自动排除床单、衣服、海报、包装等实景物体原本印有的文字**；仍未命中时回退到候选框与四角紧裁块，并带**触边自动扩窗重扫**、**框内逐笔画掩膜**（避免实心大矩形把边缘/纹理糊成灰雾）、HTTP 500 重试、**低内存冷却防刷屏**、可选修补后验收复修（`output/_review.txt`），以及可配置的 **模型 / 思考模式 / Think Budget / Max Tokens / Temperature / 附加 JSON 参数**。
+- **全图叠加文字 vs 实景文字 (VLM)**：兼容 OpenAI / llama.cpp / Basalt / vLLM 接口。先做一次全图扫描（未命中时自动加跑一轮 **CLAHE 局部对比度增强图** 专抓极浅低对比水印），一次命中中段 `@账号`、底部多行声明、附着扁平小图标、平铺弱水印与宽横幅，并**自动排除床单、衣服、海报、包装等实景物体原本印有的文字**；仍未命中时回退到候选框与四角紧裁块，并带**触边自动扩窗重扫**、**框内逐笔画掩膜**（避免实心大矩形把边缘/纹理糊成灰雾）、HTTP 500 重试、**低内存冷却防刷屏**、可选修补后验收复修（`debug/_review.txt`），以及可配置的 **模型 / 思考模式 / Think Budget / Max Tokens / Temperature / 附加 JSON 参数**。
 - **VLM 零截图冷启动发现模板 (`auto_discover_stamps.py`)**：采样图片切取高分局部裁块送入 VLM，自动合并多行框、按「文字 + 几何对齐相关性」双重防串组聚类，仅晋升 `>= 2` 张图出现的水印簇、与已有 `stamps/` 自动全图查重，并智能选用均匀底线性斜坡（`clean-ramp`）或多图中值融合导出透明 RGBA 模板；也可一键在网页端点击「🤖 自动发现」或加 `--auto-run` 直连批处理。
 - **稀疏模板高信噪比匹配 & 刚性晶格补全**：对四周带长虚线、有效像素 `< 8%` 的模板自动提取中心主体框搜索并验证，再用**完整模板**复核并生成掩膜；高精度刚性晶格（`>= 6` 内点、平均误差 `<= 2.5px`）自动补齐边缘截断和反光处格点。
 - **防误检 & 尺寸无损**：方差过滤消除平坦纯色区假 `1.000` 匹配；`SimpleLama` 在整个批处理及网页双 Tab 间全程常驻复用，多处相距较远的水印会自动拆分为各自独立的 `512×512` 局部裁剪（避免合成超大 4K 包围框拖慢推理），配合 `BORDER_REPLICATE` 补齐至 8 的倍数，推理后仅贴回 `mask > 0` 像素。
@@ -43,8 +43,8 @@ watermark_remover/
 - `input/`：待处理的原始图片（支持子目录）
 - `stamps/`：水印模板 PNG/JPG（优先放融合/提取后的透明 RGBA PNG）
 - `raw_stamps/`：供 `merge_stamps.py` 融合的多张不同背景水印截图
-- `output/`：成品输出，以及 `_unmatched.txt`、`_review.txt`
-- `debug/`：开启 `--debug` 时的检测框与模板提取可视化图
+- `output/`：仅存放处理后的纯图片
+- `debug/`：开启 `--debug` 时的检测框与模板提取可视化图，以及 `_unmatched.txt`、`_review.txt`
 
 ## 安装依赖
 
@@ -88,7 +88,7 @@ python batch_web.py
 
 ```bash
 python tools/auto_discover_stamps.py --sample 24
-python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
+python tools/auto_discover_stamps.py --unmatched-file ./debug/_unmatched.txt --sample 30 --save-crops
 python tools/auto_discover_stamps.py --auto-run
 ```
 
@@ -136,7 +136,7 @@ python tools/remove_watermark_batch.py --debug --copy-unmatched \
 | `--vlm-img-format` / `--vlm-jpeg-quality` | VLM 图像编码格式（`jpg` 或无损 `png`）及 JPEG 质量（默认 `90`） |
 | `--vlm-extra-json '{"top_p":0.9}'` | 向 VLM 请求体合并自定义 JSON 字段 |
 | `--vlm-save-stamps` | VLM 检出干净均匀底新水印时自动提取透明模板存入 `stamps/`（自动查重并热加载） |
-| `--vlm-verify` | 修补后局部验收，发现残留自动扩框重试一次，仍残留写入 `output/_review.txt` |
+| `--vlm-verify` | 修补后局部验收，发现残留自动扩框重试一次，仍残留写入 `debug/_review.txt` |
 
 ### 4. 独立启动浏览器补刀工作台
 

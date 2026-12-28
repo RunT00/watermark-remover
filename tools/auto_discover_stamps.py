@@ -4,7 +4,7 @@
 VLM-driven automatic watermark template discovery (auto_discover_stamps.py v1.0)
 
 How it works (zero-shot cold start without manual cropping):
-  1. Sampling: uniformly sample N images from input/ (or --unmatched-file output/_unmatched.txt),
+  1. Sampling: uniformly sample N images from input/ (or --unmatched-file debug/_unmatched.txt),
      probe tight corner crops (+ optional edge midpoints and center) using a local OpenAI-compatible
      VLM (e.g. Basalt) returning {"found", "text", "style", "boxes"}.
   2. Multi-line merging & background scoring: merge adjacent per-line boxes into full watermark
@@ -24,7 +24,7 @@ Examples:
   python auto_discover_stamps.py
 
   # Mine new watermark variants from an unmatched list
-  python auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30
+  python auto_discover_stamps.py --unmatched-file ./debug/_unmatched.txt --sample 30
 
   # Specify custom VLM endpoint/model and keep raw crops in debug/_auto_discover/
   python auto_discover_stamps.py --vlm-url http://127.0.0.1:8080/v1/chat/completions --vlm-model basalt-model --save-crops

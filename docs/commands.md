@@ -19,8 +19,8 @@ python batch_web.py --port 8766 --no-browser
 # Sample 24 images and save extracted transparent RGBA templates into stamps/
 python tools/auto_discover_stamps.py --sample 24
 
-# Mine new variants from output/_unmatched.txt and keep raw crops in debug/_auto_discover/
-python tools/auto_discover_stamps.py --unmatched-file ./output/_unmatched.txt --sample 30 --save-crops
+# Mine new variants from debug/_unmatched.txt and keep raw crops in debug/_auto_discover/
+python tools/auto_discover_stamps.py --unmatched-file ./debug/_unmatched.txt --sample 30 --save-crops
 
 # Discover templates with concurrent VLM requests then automatically launch batch removal
 python tools/auto_discover_stamps.py --vlm-url http://127.0.0.1:8080/v1/chat/completions --vlm-model basalt-model --vlm-concurrency 4 --auto-run

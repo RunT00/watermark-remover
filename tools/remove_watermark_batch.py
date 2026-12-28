@@ -9,13 +9,13 @@ Core features:
        ├── remove_watermark_batch.py
        ├── stamps/    # One clean dark-background screenshot or transparent RGBA PNG per watermark
        ├── input/     # Source watermarked images (subdirectories supported)
-       ├── output/    # Cleaned outputs (plus _unmatched.txt and _review.txt)
-       └── debug/     # Debug bounding boxes and extracted stamp previews (--debug)
+       ├── output/    # Cleaned images only
+       └── debug/     # Debug bounding boxes, extracted stamps (--debug), _unmatched.txt, and _review.txt
   2. Multi-template auto-selection:
        Sweeps all templates in stamps/, shares a high-pass cache, caches recent scale/angle hints,
        and selects the best template per image; pass --multi-stamp when multiple watermarks overlap.
   3. Unmatched safety & logs:
-       Images with no reliable template match are logged to output/_unmatched.txt; optional
+       Images with no reliable template match are logged to debug/_unmatched.txt; optional
        -t / --texts "TextA,TextB" provides system-font fallback matching.
   4. Automatic resume:
        Existing finished files in output/ are skipped by default (use --overwrite to reprocess).
@@ -2248,7 +2248,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vlm-think-budget", type=int, default=-1, help="Thinking token budget (-1=omit, 0=disable, >0=cap)")
     p.add_argument("--vlm-extra-json", default="", help='Extra JSON object merged into VLM payload (e.g. \'{"top_p":0.9}\')')
     p.add_argument("--vlm-save-stamps", action="store_true", help="Auto-save clean uniform-bg VLM hits to stamps/ (deduped & hot-loaded)")
-    p.add_argument("--vlm-verify", action="store_true", help="Verify repaired patches with VLM; retry once and log persistent issues to output/_review.txt")
+    p.add_argument("--vlm-verify", action="store_true", help="Verify repaired patches with VLM; retry once and log persistent issues to debug/_review.txt")
     p.add_argument("--debug", action="store_true", help="Write annotated debug images and extracted stamps to debug/")
     return p
 
@@ -2646,19 +2646,19 @@ def main() -> int:
         for item in pending_items:
             _process_one(item)
 
-    # Write unmatched and review lists
+    # Write unmatched and review lists under debug/ so output/ keeps only images
     if not single_file_out:
-        unmatched_log = out_dir / "_unmatched.txt"
+        unmatched_log = debug_dir / "_unmatched.txt"
         if unmatched_records:
-            out_dir.mkdir(parents=True, exist_ok=True)
+            debug_dir.mkdir(parents=True, exist_ok=True)
             with open(unmatched_log, "w", encoding="utf-8") as f:
                 for name, diag in unmatched_records:
                     f.write(f"{name}\t{diag}\n")
         elif unmatched_log.exists():
             unmatched_log.unlink()
-        review_log = out_dir / "_review.txt"
+        review_log = debug_dir / "_review.txt"
         if review_records:
-            out_dir.mkdir(parents=True, exist_ok=True)
+            debug_dir.mkdir(parents=True, exist_ok=True)
             with open(review_log, "w", encoding="utf-8") as f:
                 for name in review_records:
                     f.write(f"{name}\n")
@@ -2672,9 +2672,9 @@ def main() -> int:
     if matched_stats:
         print("Template hits: " + ", ".join(f"{k}={v}" for k, v in sorted(matched_stats.items(), key=lambda t: -t[1])))
     if unmatched_records and not single_file_out:
-        print(f"Unmatched list saved to: {out_dir / '_unmatched.txt'}")
+        print(f"Unmatched list saved to: {debug_dir / '_unmatched.txt'}")
     if review_records and not single_file_out:
-        print(f"Review list saved to: {out_dir / '_review.txt'}")
+        print(f"Review list saved to: {debug_dir / '_review.txt'}")
     return 0
 
 
