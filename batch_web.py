@@ -242,6 +242,35 @@ class BatchManager:
             "stamps": self.list_stamps_info(sdir),
         }
 
+    def toggle_all_stamps_disabled(self, disabled: bool) -> Dict[str, object]:
+        sdir = self.last_dirs["stamps"]
+        all_names: set[str] = set()
+        if sdir.is_dir():
+            for p in sorted(sdir.iterdir()):
+                if p.is_file() and p.suffix.lower() in rwb.IMAGE_EXTS:
+                    all_names.add(p.name)
+        target = bool(disabled)
+        self._set_disabled_stamps_set(sdir, all_names if target else set())
+        if target:
+            self._append_log(self._tr(
+                f"已全部禁用 {len(all_names)} 个模板（保留文件，不主动比对）",
+                f"Disabled all {len(all_names)} template(s) (files kept; skipped in active matching)",
+            ))
+        else:
+            self._append_log(self._tr(
+                f"已全部启用 {len(all_names)} 个模板",
+                f"Enabled all {len(all_names)} template(s)",
+            ))
+        with self.lock:
+            busy = bool(self.running or self.discover_running)
+        return {
+            "ok": True,
+            "disabled": target,
+            "count": len(all_names),
+            "busy": busy,
+            "stamps": self.list_stamps_info(sdir),
+        }
+
     def _build_fix_args(self) -> argparse.Namespace:
         return argparse.Namespace(
             cleanup="lama",
@@ -1938,6 +1967,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .chk { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #d6dceb; cursor: pointer; }
   .chk input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; }
 
+  .stamps-bulk-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    flex-wrap: wrap; font-size: 11px; color: var(--muted); padding: 2px 0;
+  }
+  .stamps-bulk-actions { display: inline-flex; gap: 5px; flex-shrink: 0; }
+  .stamps-bulk-bar .btn.sm { padding: 2px 8px; font-size: 11px; }
   .stamps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 7px; min-width: 0; }
   .st-item {
     position: relative; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
@@ -2162,6 +2197,13 @@ BATCH_HTML = r"""<!DOCTYPE html>
           <label class="chk"><span data-i18n="lbl_disc_center">Scan center fallback</span><input type="checkbox" id="discCenter" /></label>
           <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">Run VLM Auto-Discovery</button>
         </div>
+        <div class="stamps-bulk-bar" id="stampsBulkBar" style="display:none">
+          <span id="stampsBulkInfo"></span>
+          <span class="stamps-bulk-actions">
+            <button type="button" class="btn sm" id="btnEnableAllStamps" data-i18n="btn_enable_all" data-i18n-title="btn_enable_all_tip" title="Enable all templates">Enable All</button>
+            <button type="button" class="btn sm" id="btnDisableAllStamps" data-i18n="btn_disable_all" data-i18n-title="btn_disable_all_tip" title="Disable all templates without deleting files">Disable All</button>
+          </span>
+        </div>
         <div class="stamps-grid" id="stampsGrid"></div>
       </div>
 
@@ -2366,6 +2408,8 @@ const I18N = {
     stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
     btn_send_fix: "送去补刀 →", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
     btn_del_stamp: "删除", btn_disable_stamp: "禁用（不主动比对，保留文件；命中时仍可自动生成新模板）", btn_enable_stamp: "重新启用此模板",
+    btn_enable_all: "全部启用", btn_disable_all: "全部禁用",
+    btn_enable_all_tip: "一键启用当前目录下的所有模板", btn_disable_all_tip: "一键禁用当前目录下的所有模板（不删除文件）",
     st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
     resizer_tip: "左右拖拽调整侧边栏宽度（双击恢复默认）",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
@@ -2418,6 +2462,8 @@ const I18N = {
     stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
     btn_send_fix: "Open in Fix Tool →", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
     btn_del_stamp: "Delete", btn_disable_stamp: "Disable (skip active matching, keep file; may still be auto-captured as new template)", btn_enable_stamp: "Re-enable template",
+    btn_enable_all: "Enable All", btn_disable_all: "Disable All",
+    btn_enable_all_tip: "Enable all templates in the current stamps folder", btn_disable_all_tip: "Disable all templates without deleting files",
     st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
     resizer_tip: "Drag to resize sidebar (double-click to reset)",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
@@ -2852,6 +2898,19 @@ function renderStamps(stamps) {
   stCountEl.title = disCnt > 0
     ? (lang === "en" ? `${activeCnt} active, ${disCnt} disabled` : `启用 ${activeCnt} 个，禁用 ${disCnt} 个`)
     : "";
+  const bulkBar = $("stampsBulkBar");
+  if (bulkBar) {
+    bulkBar.style.display = totalCnt > 0 ? "flex" : "none";
+    const infoEl = $("stampsBulkInfo");
+    if (infoEl) {
+      if (disCnt === 0) infoEl.textContent = lang === "en" ? `All ${totalCnt} active` : `全部 ${totalCnt} 个已启用`;
+      else if (activeCnt === 0) infoEl.textContent = lang === "en" ? `All ${totalCnt} disabled` : `全部 ${totalCnt} 个已禁用`;
+      else infoEl.textContent = lang === "en" ? `${activeCnt} active · ${disCnt} off` : `${activeCnt} 启用 · ${disCnt} 禁用`;
+    }
+    const btnEn = $("btnEnableAllStamps"), btnDis = $("btnDisableAllStamps");
+    if (btnEn) btnEn.style.display = disCnt > 0 ? "" : "none";
+    if (btnDis) btnDis.style.display = activeCnt > 0 ? "" : "none";
+  }
   const g = $("stampsGrid");
   g.innerHTML = "";
   if (!lastStamps.length) {
@@ -3342,6 +3401,29 @@ $("stampUpload").onchange = async (e) => {
 $("btnToggleDiscover").onclick = () => $("discoverDrawer").classList.toggle("show");
 $("btnToggleVlmAdv").onclick = () => $("vlmAdvDrawer").classList.toggle("show");
 
+async function toggleAllStamps(disabled) {
+  const btnEn = $("btnEnableAllStamps"), btnDis = $("btnDisableAllStamps");
+  if (btnEn) btnEn.disabled = true;
+  if (btnDis) btnDis.disabled = true;
+  try {
+    const r = await apiPost("/api/stamp/toggle_all", { disabled: !!disabled });
+    if (!r.ok) return toast(r.error || "Toggle failed");
+    renderStamps(r.stamps);
+    checkDirsStatus(true);
+    const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
+    toast(disabled
+      ? (lang === "en" ? `Disabled all ${r.count} template(s) (files kept)${suffix}` : `已全部禁用 ${r.count} 个模板（保留文件）${suffix}`)
+      : (lang === "en" ? `Enabled all ${r.count} template(s)${suffix}` : `已全部启用 ${r.count} 个模板${suffix}`));
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btnEn) btnEn.disabled = false;
+    if (btnDis) btnDis.disabled = false;
+  }
+}
+if ($("btnEnableAllStamps")) $("btnEnableAllStamps").onclick = () => toggleAllStamps(false);
+if ($("btnDisableAllStamps")) $("btnDisableAllStamps").onclick = () => toggleAllStamps(true);
+
 $("btnDiscoverStart").onclick = async () => {
   const vo = getVlmOpts();
   const cfg = {
@@ -3732,6 +3814,8 @@ def make_handler(mgr: BatchManager):
                     raw_dis = body.get("disabled", None)
                     dis_val: Optional[bool] = None if raw_dis is None else bool(raw_dis)
                     self._send_json(HTTPStatus.OK, mgr.toggle_stamp_disabled(str(body.get("file", "")), dis_val))
+                elif path == "/api/stamp/toggle_all":
+                    self._send_json(HTTPStatus.OK, mgr.toggle_all_stamps_disabled(bool(body.get("disabled", True))))
                 elif path == "/api/stamp/discover":
                     self._send_json(HTTPStatus.OK, mgr.start_discover(body))
                 elif path == "/api/launch_fix_gui":
