@@ -1148,7 +1148,26 @@ WEB_HTML = r"""<!DOCTYPE html>
   }
   * { box-sizing: border-box; user-select: none; }
   html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
-  .app { display: grid; grid-template-rows: 46px 1fr 28px; grid-template-columns: 240px 1fr 278px; height: 100vh; }
+  .app {
+    --left-w: 240px; --right-w: 278px;
+    display: grid; grid-template-rows: 46px 1fr 28px;
+    grid-template-columns: var(--left-w) 6px minmax(0, 1fr) 6px var(--right-w);
+    height: 100vh;
+  }
+  .side-resizer {
+    position: relative; background: var(--panel); cursor: col-resize;
+    touch-action: none; user-select: none; transition: border-color .12s;
+  }
+  .side-resizer.left { border-right: 1px solid var(--border); }
+  .side-resizer.right { border-left: 1px solid var(--border); }
+  .side-resizer::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+    transform: translateX(-50%); background: transparent; transition: background .12s;
+  }
+  .side-resizer:hover::after, .side-resizer.dragging::after { background: var(--accent); }
+  .side-resizer.left:hover, .side-resizer.left.dragging { border-right-color: var(--accent); }
+  .side-resizer.right:hover, .side-resizer.right.dragging { border-left-color: var(--accent); }
+  body.resizing-pane, body.resizing-pane * { cursor: col-resize !important; user-select: none !important; }
 
   /* Top bar */
   .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
@@ -1174,15 +1193,15 @@ WEB_HTML = r"""<!DOCTYPE html>
   .badge.lama { color: #4ade80; border-color: #14532d; background: #052e16; }
 
   /* Left sidebar */
-  .sidebar-left { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .sidebar-left { background: var(--panel); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-x: hidden; }
   .side-head { padding: 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
   .search { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; color: var(--text); font-size: 12px; outline: none; user-select: text; }
   .search:focus { border-color: var(--accent); }
   .filter-tabs { display: flex; gap: 4px; }
   .filter-tabs button { flex: 1; background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 3px 0; font-size: 11px; cursor: pointer; }
   .filter-tabs button.active { background: var(--panel-2); color: var(--text); border-color: var(--accent); }
-  .img-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
-  .img-item { display: grid; grid-template-columns: 38px 1fr; gap: 8px; align-items: center; padding: 5px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; }
+  .img-list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .img-item { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 8px; align-items: center; padding: 5px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; min-width: 0; }
   .img-item:hover { background: var(--panel-2); }
   .img-item.active { background: #1d2c44; border-color: var(--accent); }
   .img-item img { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; background: #0b0d10; }
@@ -1208,22 +1227,22 @@ WEB_HTML = r"""<!DOCTYPE html>
   .compare-label.show { display: block; }
 
   /* Right inspector */
-  .sidebar-right { background: var(--panel); border-left: 1px solid var(--border); padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-  .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
-  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; }
-  .stamp-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
-  .stamp-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .sidebar-right { background: var(--panel); padding: 10px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+  .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+  .stamp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; min-width: 0; }
+  .stamp-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; overflow: hidden; }
   .stamp-card.active { border-color: var(--accent); background: #19263a; }
-  .stamp-card img { width: 100%; height: 44px; object-fit: contain; background: #0c0d10; border-radius: 3px; }
-  .stamp-card span { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .stamp-card img { display: block; width: 100%; max-width: 100%; height: 44px; object-fit: contain; background: #0c0d10; border-radius: 3px; }
+  .stamp-card span { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; max-width: 100%; text-align: center; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .row label { font-size: 12px; color: #cfd5e2; }
   .row .val { font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--accent); min-width: 48px; text-align: right; }
   input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; cursor: pointer; }
   .toggle-row input { accent-color: var(--accent); cursor: pointer; width: 15px; height: 15px; }
-  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+  .btn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .btn-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
   .kbd { font-size: 10px; background: #0f1115; border: 1px solid #353b48; padding: 0 4px; border-radius: 3px; color: #aeb6c7; }
   .hints { display: block; font-size: 11px; color: var(--muted); line-height: 1.65; }
 
@@ -1274,6 +1293,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="img-list" id="imgList"></div>
   </aside>
+  <div class="side-resizer left" id="resizerLeft" data-i18n-title="tip_resize_left" title="Drag to resize left panel (double-click to reset)"></div>
 
   <main class="viewport" id="viewport">
     <canvas id="canvas"></canvas>
@@ -1282,6 +1302,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     <div class="toast" id="toast"></div>
   </main>
 
+  <div class="side-resizer right" id="resizerRight" data-i18n-title="tip_resize_right" title="Drag to resize right panel (double-click to reset)"></div>
   <aside class="sidebar-right">
     <div class="card">
       <div class="card-title">
@@ -1408,6 +1429,8 @@ const FIX_I18N = {
     st_empty: "目录暂无图片，请先运行批处理或点顶部刷新",
     st_msg_init: "就绪",
     msg_not_found_fix: "在补刀列表中未找到该图片，请点顶部刷新",
+    tip_resize_left: "左右拖拽调整左侧栏宽度（双击恢复默认）",
+    tip_resize_right: "左右拖拽调整右侧栏宽度（双击恢复默认）",
   },
   en: {
     t_stamp: "Stamp", t_brush: "Brush", t_rect: "Rect", t_pan: "Pan",
@@ -1447,6 +1470,8 @@ const FIX_I18N = {
     st_empty: "No images found. Run a batch first or click Refresh.",
     st_msg_init: "Ready",
     msg_not_found_fix: "Image not found in Fix Tool list. Click Refresh at the top.",
+    tip_resize_left: "Drag to resize left panel (double-click to reset)",
+    tip_resize_right: "Drag to resize right panel (double-click to reset)",
   },
 };
 let fixLang = localStorage.getItem("wm_lang") || "en";
@@ -2413,6 +2438,106 @@ async function bootInit(keepView = false) {
   const hasImgs = state.images.length > 0;
   setStatusFrom(() => hasImgs ? ft("st_ready") : ft("st_empty"));
 }
+
+(function wireSideResizers() {
+  const appEl = document.querySelector(".app");
+  const leftBar = document.getElementById("resizerLeft");
+  const rightBar = document.getElementById("resizerRight");
+  if (!appEl) return;
+
+  const DEF_L = 240, MIN_L = 180, MAX_L = 560;
+  const DEF_R = 278, MIN_R = 220, MAX_R = 680;
+  const MIN_CENTER = 240;
+
+  let leftW = (() => {
+    const v = Number(localStorage.getItem("wm_fix_left_w"));
+    return Number.isFinite(v) && v >= MIN_L ? v : DEF_L;
+  })();
+  let rightW = (() => {
+    const v = Number(localStorage.getItem("wm_fix_right_w"));
+    return Number.isFinite(v) && v >= MIN_R ? v : DEF_R;
+  })();
+
+  function clampPair(lw, rw) {
+    const vw = window.innerWidth || 1280;
+    let l = Math.round(Math.max(MIN_L, Math.min(MAX_L, Math.floor(vw * 0.45), lw)));
+    let r = Math.round(Math.max(MIN_R, Math.min(MAX_R, Math.floor(vw * 0.55), rw)));
+    const avail = Math.max(MIN_L + MIN_R, vw - 12 - MIN_CENTER);
+    if (l + r > avail) {
+      const over = l + r - avail;
+      const cutR = Math.min(over, Math.max(0, r - MIN_R));
+      r -= cutR;
+      const cutL = Math.min(over - cutR, Math.max(0, l - MIN_L));
+      l -= cutL;
+    }
+    return [l, r];
+  }
+
+  function applyWidths(lw, rw, persist = false) {
+    const [cl, cr] = clampPair(lw, rw);
+    appEl.style.setProperty("--left-w", `${cl}px`);
+    appEl.style.setProperty("--right-w", `${cr}px`);
+    if (persist) {
+      leftW = cl;
+      rightW = cr;
+      localStorage.setItem("wm_fix_left_w", String(leftW));
+      localStorage.setItem("wm_fix_right_w", String(rightW));
+    }
+    if (typeof resizeCanvas === "function") resizeCanvas();
+  }
+
+  function bindResizer(bar, side) {
+    if (!bar) return;
+    let dragging = false, startX = 0, startL = leftW, startR = rightW, curL = leftW, curR = rightW;
+    const onMove = (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      if (side === "left") {
+        curL = startL + dx;
+        curR = rightW;
+      } else {
+        curL = leftW;
+        curR = startR - dx;
+      }
+      applyWidths(curL, curR, false);
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove("dragging");
+      document.body.classList.remove("resizing-pane");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      applyWidths(curL, curR, true);
+    };
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragging = true;
+      startX = e.clientX;
+      const cs = getComputedStyle(appEl);
+      startL = parseFloat(cs.getPropertyValue("--left-w")) || leftW;
+      startR = parseFloat(cs.getPropertyValue("--right-w")) || rightW;
+      curL = startL;
+      curR = startR;
+      bar.classList.add("dragging");
+      document.body.classList.add("resizing-pane");
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+    bar.addEventListener("dblclick", () => {
+      if (side === "left") applyWidths(DEF_L, rightW, true);
+      else applyWidths(leftW, DEF_R, true);
+    });
+  }
+
+  applyWidths(leftW, rightW, false);
+  bindResizer(leftBar, "left");
+  bindResizer(rightBar, "right");
+  window.addEventListener("resize", () => applyWidths(leftW, rightW, false));
+})();
 
 window.addEventListener("message", async (e) => {
   const msg = e.data || {};
