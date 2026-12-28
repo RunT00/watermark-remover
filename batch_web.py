@@ -1801,8 +1801,19 @@ BATCH_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   .app { display: grid; grid-template-rows: 54px 1fr; height: 100vh; }
-  .batch-view { display: grid; grid-template-columns: 364px 1fr; min-height: 0; overflow: hidden; }
+  .batch-view { --sidebar-w: 364px; display: grid; grid-template-columns: var(--sidebar-w) 6px minmax(0, 1fr); min-height: 0; overflow: hidden; }
   .batch-view.hidden { display: none; }
+  .sidebar-resizer {
+    position: relative; background: var(--surface); border-right: 1px solid var(--border);
+    cursor: col-resize; touch-action: none; user-select: none; transition: border-color .12s;
+  }
+  .sidebar-resizer::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+    transform: translateX(-50%); background: transparent; transition: background .12s;
+  }
+  .sidebar-resizer:hover::after, .sidebar-resizer.dragging::after { background: var(--accent); }
+  .sidebar-resizer:hover, .sidebar-resizer.dragging { border-right-color: var(--accent); }
+  body.resizing-sidebar, body.resizing-sidebar * { cursor: col-resize !important; user-select: none !important; }
   .fix-view { display: none; min-height: 0; width: 100%; height: 100%; background: var(--bg); }
   .fix-view.show { display: block; }
   .fix-view iframe { width: 100%; height: 100%; border: 0; display: block; }
@@ -1865,12 +1876,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
 
   /* Sidebar */
   .sidebar {
-    background: var(--surface); border-right: 1px solid var(--border);
-    overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    background: var(--surface); min-width: 0;
+    overflow-y: auto; overflow-x: hidden; padding: 14px; display: flex; flex-direction: column; gap: 12px;
   }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 12px; display: flex; flex-direction: column; gap: 9px;
+    padding: 12px; display: flex; flex-direction: column; gap: 9px; min-width: 0;
     box-shadow: 0 1px 0 rgba(255,255,255,.02) inset;
   }
   .card-title {
@@ -1909,26 +1920,27 @@ BATCH_HTML = r"""<!DOCTYPE html>
   }
   .field textarea { resize: vertical; min-height: 44px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
   .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .15); }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
   .chk { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #d6dceb; cursor: pointer; }
   .chk input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; }
 
-  .stamps-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+  .stamps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 7px; min-width: 0; }
   .st-item {
     position: relative; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-    padding: 6px; display: flex; flex-direction: column; gap: 4px; align-items: center; transition: .12s;
+    padding: 6px; display: flex; flex-direction: column; gap: 4px; align-items: center;
+    min-width: 0; overflow: hidden; transition: .12s;
   }
   .st-item:hover { border-color: var(--border-hi); }
   .st-item.disabled { background: #090c11; border-style: dashed; border-color: #475569; }
   .st-item.disabled img { filter: grayscale(1); opacity: .42; }
   .st-item.disabled .st-name { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(139,150,173,.48); }
   .st-item.disabled .st-sub { opacity: .7; }
-  .st-item img { width: 100%; height: 50px; object-fit: contain; background: #080a0e; border-radius: 5px; }
-  .st-item .st-name { font-size: 11px; font-weight: 600; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .st-item .st-sub { font-size: 10px; color: var(--muted); }
+  .st-item img { display: block; width: 100%; max-width: 100%; height: 50px; object-fit: contain; background: #080a0e; border-radius: 5px; }
+  .st-item .st-name { font-size: 11px; font-weight: 600; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+  .st-item .st-sub { font-size: 10px; color: var(--muted); width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .st-toggle {
-    position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,.78); color: #cbd5e1;
+    position: absolute; top: 4px; left: 4px; z-index: 2; background: rgba(0,0,0,.78); color: #cbd5e1;
     border: 1px solid #3f4b61; border-radius: 5px; width: 19px; height: 19px; font-size: 11px;
     line-height: 1; cursor: pointer; display: none; align-items: center; justify-content: center;
     padding: 0; transition: .12s;
@@ -1943,7 +1955,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
     background: rgba(30, 64, 175, .55); border-color: var(--accent); color: #dbeafe;
   }
   .st-del {
-    position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.78); color: #f87171;
+    position: absolute; top: 4px; right: 4px; z-index: 2; background: rgba(0,0,0,.78); color: #f87171;
     border: 1px solid #5c1f1f; border-radius: 5px; width: 19px; height: 19px; font-size: 12px;
     line-height: 1; cursor: pointer; display: none; align-items: center; justify-content: center;
   }
@@ -2230,6 +2242,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
     </aside>
+    <div class="sidebar-resizer" id="sidebarResizer" data-i18n-title="resizer_tip" title="Drag to resize sidebar (double-click to reset)"></div>
 
     <main class="main">
       <div class="stats-row">
@@ -2341,6 +2354,7 @@ const I18N = {
     btn_send_fix: "送去补刀 →", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
     btn_del_stamp: "删除", btn_disable_stamp: "禁用（不主动比对，保留文件；命中时仍可自动生成新模板）", btn_enable_stamp: "重新启用此模板",
     st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
+    resizer_tip: "左右拖拽调整侧边栏宽度（双击恢复默认）",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
     state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
     prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
@@ -2392,6 +2406,7 @@ const I18N = {
     btn_send_fix: "Open in Fix Tool →", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
     btn_del_stamp: "Delete", btn_disable_stamp: "Disable (skip active matching, keep file; may still be auto-captured as new template)", btn_enable_stamp: "Re-enable template",
     st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
+    resizer_tip: "Drag to resize sidebar (double-click to reset)",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
     state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
     prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
@@ -2631,8 +2646,29 @@ const PERSIST_IDS = [
   "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter"
 ];
 let _savePrefsTimer = null;
+const SIDEBAR_DEFAULT_W = 364, SIDEBAR_MIN_W = 280, SIDEBAR_MAX_W = 760;
+let sidebarW = (() => {
+  const v = Number(localStorage.getItem("wm_sidebar_w"));
+  return Number.isFinite(v) && v >= SIDEBAR_MIN_W ? v : SIDEBAR_DEFAULT_W;
+})();
+function clampSidebarWidth(w) {
+  const maxW = Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.floor(window.innerWidth * 0.6)));
+  return Math.round(Math.max(SIDEBAR_MIN_W, Math.min(maxW, w)));
+}
+function applySidebarWidth(w, persist = false) {
+  const num = Number(w);
+  if (!Number.isFinite(num)) return;
+  const eff = clampSidebarWidth(num);
+  $("batchView").style.setProperty("--sidebar-w", `${eff}px`);
+  if (persist) {
+    sidebarW = eff;
+    localStorage.setItem("wm_sidebar_w", String(sidebarW));
+    savePrefs(true);
+  }
+}
+
 function collectPrefs() {
-  const o = { _lang: lang };
+  const o = { _lang: lang, _sidebar_w: sidebarW };
   for (const id of PERSIST_IDS) {
     const el = $(id);
     if (!el) continue;
@@ -2655,6 +2691,11 @@ function applyPrefs(o) {
   if (o._lang === "zh" || o._lang === "en") {
     lang = o._lang;
     localStorage.setItem("wm_lang", lang);
+  }
+  if (o._sidebar_w !== undefined && Number.isFinite(Number(o._sidebar_w))) {
+    sidebarW = clampSidebarWidth(Number(o._sidebar_w));
+    localStorage.setItem("wm_sidebar_w", String(sidebarW));
+    applySidebarWidth(sidebarW, false);
   }
   for (const id of PERSIST_IDS) {
     if (!(id in o)) continue;
@@ -3456,7 +3497,46 @@ window.addEventListener("message", (e) => {
   }
 });
 
+(function wireSidebarResizer() {
+  const bar = $("sidebarResizer");
+  const view = $("batchView");
+  if (!bar || !view) return;
+  let dragging = false, startX = 0, startW = SIDEBAR_DEFAULT_W, curW = SIDEBAR_DEFAULT_W;
+  const onMove = (e) => {
+    if (!dragging) return;
+    curW = startW + (e.clientX - startX);
+    applySidebarWidth(curW, false);
+  };
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.classList.remove("dragging");
+    document.body.classList.remove("resizing-sidebar");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+    applySidebarWidth(curW, true);
+  };
+  bar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragging = true;
+    startX = e.clientX;
+    const raw = parseFloat(getComputedStyle(view).getPropertyValue("--sidebar-w"));
+    startW = Number.isFinite(raw) ? raw : sidebarW;
+    curW = startW;
+    bar.classList.add("dragging");
+    document.body.classList.add("resizing-sidebar");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
+  bar.addEventListener("dblclick", () => applySidebarWidth(SIDEBAR_DEFAULT_W, true));
+  window.addEventListener("resize", () => applySidebarWidth(sidebarW, false));
+})();
+
 (async function boot() {
+  applySidebarWidth(sidebarW, false);
   loadPrefs();
   applyLang();
   const d = await (await fetch("/api/init")).json();
