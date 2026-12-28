@@ -1199,7 +1199,8 @@ class BatchManager:
         copy_unmatched = bool(cfg.get("copy_unmatched", False))
         debug = bool(cfg.get("debug", True))
         texts_raw = str(cfg.get("texts", "") or "")
-        use_vlm = bool(cfg.get("use_vlm", False))
+        force_vlm = bool(cfg.get("force_vlm", False))
+        use_vlm = bool(cfg.get("use_vlm", False)) or force_vlm
         vlm_url = str(cfg.get("vlm_url", "") or "").strip() if use_vlm else ""
         vlm_model = str(cfg.get("vlm_model", "basalt-model") or "basalt-model").strip()
         vlm_verify = bool(cfg.get("vlm_verify", False)) and bool(vlm_url)
@@ -1246,6 +1247,7 @@ class BatchManager:
             "debug": debug,
             "fallback_texts": rwb.parse_texts_arg(texts_raw),
             "vlm_url": vlm_url,
+            "force_vlm": force_vlm,
             "vlm_model": vlm_model,
             "vlm_verify": vlm_verify,
             "vlm_save_stamps": vlm_save_stamps,
@@ -1340,19 +1342,23 @@ class BatchManager:
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         hp_cache: Dict[float, np.ndarray] = {}
 
+        force_vlm = bool(jc.get("force_vlm", False))
         with stamps_lock:
             stamps_snap = list(stamps)
-            hints_snap = [st.name for st in stamps]
+            hints_snap = [] if force_vlm else [st.name for st in stamps]
 
-        if progress_cb:
-            progress_cb(self._tr(f"{rel_key} · 匹配模板中...", f"{rel_key} · matching stamps..."))
-        selected, best_overall = rwb.select_candidates_for_image(
-            gray, stamps_snap, fallback_texts, font_info, args, hp_cache
-        )
+        if force_vlm:
+            selected, best_overall = [], None
+        else:
+            if progress_cb:
+                progress_cb(self._tr(f"{rel_key} · 匹配模板中...", f"{rel_key} · matching stamps..."))
+            selected, best_overall = rwb.select_candidates_for_image(
+                gray, stamps_snap, fallback_texts, font_info, args, hp_cache
+            )
 
         # Unmatched -> VLM fallback or mark unmatched
         if not selected:
-            diag = "no candidate"
+            diag = "VLM: no overlay found" if force_vlm else "no candidate"
             b_sc = 0.0
             b_loc, b_wh = (0, 0), (0, 0)
             if best_overall is not None:
@@ -1666,23 +1672,29 @@ class BatchManager:
                 raise RuntimeError(f"Unable to read original image: {in_rel}")
 
             jc = self._parse_job_cfg(cfg)
+            force_vlm = bool(jc.get("force_vlm", False))
             disabled_files = self._get_disabled_stamps_set(st_dir)
-            stamps, disabled_skipped_cnt = self._load_active_stamps(st_dir, disabled_files, log_items=False)
             fallback_texts = list(jc["fallback_texts"])
             vlm_url = str(jc["vlm_url"])
-            if not stamps and not fallback_texts and not vlm_url:
-                err_msg = (
-                    self._tr(
-                        f"当前 {disabled_skipped_cnt} 个模板已全部禁用，请先启用至少一个模板、填写文字兜底或开启 VLM",
-                        f"All {disabled_skipped_cnt} template(s) are disabled; enable at least one, set text fallback, or enable VLM",
+            if force_vlm:
+                if not vlm_url:
+                    return {"ok": False, "error": self._tr("请先填写 VLM API 地址", "Please set the VLM API URL first")}
+                stamps, disabled_skipped_cnt = [], 0
+            else:
+                stamps, disabled_skipped_cnt = self._load_active_stamps(st_dir, disabled_files, log_items=False)
+                if not stamps and not fallback_texts and not vlm_url:
+                    err_msg = (
+                        self._tr(
+                            f"当前 {disabled_skipped_cnt} 个模板已全部禁用，请先启用至少一个模板、填写文字兜底或开启 VLM",
+                            f"All {disabled_skipped_cnt} template(s) are disabled; enable at least one, set text fallback, or enable VLM",
+                        )
+                        if disabled_skipped_cnt > 0
+                        else self._tr(
+                            "未找到可用模板，请先添加模板、填写文字兜底或开启 VLM",
+                            "No templates found; add a template, set text fallback, or enable VLM",
+                        )
                     )
-                    if disabled_skipped_cnt > 0
-                    else self._tr(
-                        "未找到可用模板，请先添加模板、填写文字兜底或开启 VLM",
-                        "No templates found; add a template, set text fallback, or enable VLM",
-                    )
-                )
-                return {"ok": False, "error": err_msg}
+                    return {"ok": False, "error": err_msg}
 
             cleanup = str(jc["cleanup"])
             lama_device = str(jc["lama_device"])
@@ -1842,10 +1854,24 @@ class BatchManager:
             self._append_log(self._tr("[准备] 正在加载水印模板...", "[Setup] Loading watermark templates..."))
 
             disabled_files = self._get_disabled_stamps_set(st_dir)
-            stamps, disabled_skipped_cnt = self._load_active_stamps(st_dir, disabled_files, log_items=True)
+            force_vlm = bool(jc.get("force_vlm", False))
+            if force_vlm:
+                if not vlm_url:
+                    self._append_log(self._tr(
+                        "[错误] 已开启强制 VLM，但未填写 VLM API 地址。",
+                        "[Error] Force VLM is enabled, but VLM API URL is empty.",
+                    ))
+                    return
+                stamps, disabled_skipped_cnt = [], 0
+                self._append_log(self._tr(
+                    "[模式] 已开启强制 VLM（跳过模板匹配，保留当前模板启用/禁用状态）",
+                    "[Mode] Force VLM enabled (skipping template matching; preserving template enabled/disabled state)",
+                ))
+            else:
+                stamps, disabled_skipped_cnt = self._load_active_stamps(st_dir, disabled_files, log_items=True)
 
             font_info = rwb.find_default_font()
-            if not stamps and not fallback_texts and not vlm_url:
+            if not force_vlm and not stamps and not fallback_texts and not vlm_url:
                 if disabled_skipped_cnt > 0:
                     self._append_log(self._tr(
                         f"[错误] {st_dir} 中的 {disabled_skipped_cnt} 个模板已全部禁用，且未填写文字兜底或启用 VLM。",
@@ -1857,7 +1883,7 @@ class BatchManager:
                         f"[Error] No templates found in {st_dir} and no text fallback set.",
                     ))
                 return
-            if not stamps and not fallback_texts and vlm_url:
+            if not force_vlm and not stamps and not fallback_texts and vlm_url:
                 self._append_log(self._tr(
                     f"[提示] 当前无启用模板（已禁用 {disabled_skipped_cnt} 个），将仅使用 VLM 检测。",
                     f"[Info] No active templates ({disabled_skipped_cnt} disabled); running in VLM-only mode.",
@@ -2606,6 +2632,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
           </span>
         </div>
         <label class="chk"><span data-i18n="lbl_use_vlm">Detect all overlaid text with VLM</span><input type="checkbox" id="cfgUseVlm" /></label>
+        <label class="chk" data-i18n-title="lbl_force_vlm_tip" title="Skip OpenCV template matching and send every image straight to VLM (keeps your template enabled/disabled state intact)"><span data-i18n="lbl_force_vlm">Skip templates, force VLM</span><input type="checkbox" id="cfgForceVlm" /></label>
         <label class="chk"><span data-i18n="lbl_vlm_verify">Post-inpaint VLM verification</span><input type="checkbox" id="cfgVlmVerify" /></label>
         <label class="chk"><span data-i18n="lbl_vlm_save_st">Auto-save clean VLM hits as stamps</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
         <div class="field"><label data-i18n="lbl_vlm_url">API URL</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
@@ -2701,6 +2728,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <span class="pill" id="mInfo">-</span>
     <div class="spacer"></div>
     <button class="btn sm" id="mReprocess" data-i18n="btn_reprocess" data-i18n-title="btn_reprocess_tip" title="Re-run watermark removal on this image from input/ using current settings">↻ Reprocess</button>
+    <button class="btn sm" id="mForceVlm" style="border-color:rgba(245,158,11,.48);color:#fcd34d" data-i18n="btn_force_vlm" data-i18n-title="btn_force_vlm_tip" title="Skip templates and re-run watermark removal on this image via VLM directly">↻ Force VLM</button>
     <button class="btn sm danger" id="mRestore" data-i18n="btn_restore">Restore Original</button>
     <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix">Open in Fix Tool →</button>
     <button class="btn sm active" data-view="compare" data-i18n="view_cmp">Split</button>
@@ -2746,7 +2774,7 @@ const I18N = {
     lbl_copy_um: "未匹配原样复制 (--copy-unmatched)", lbl_debug_out: "输出调试框图 (--debug)",
     lbl_multi: "单图多模板 (--multi-stamp)", lbl_texts: "文字兜底（逗号分隔，可选）", ph_texts: "留空则仅用图片模板",
     sec_vlm: "VLM 模型与叠加文字检测", btn_model_opts: "⚙ 模型参数", btn_test_vlm: "测试连接",
-    lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
+    lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_force_vlm: "跳过模板，强制走 VLM", lbl_force_vlm_tip: "整批跳过 OpenCV 模板匹配，每张图直接走 VLM（保留当前模板启用/禁用配置）", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
     lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_conc: "并发请求数", lbl_vlm_conc_tip: "同时发起的 VLM 请求数（1–32），需服务端支持并发（如 llama.cpp --parallel / vLLM）", lbl_vlm_pad: "框外扩 (px)",
     lbl_think_mode: "思考模式", lbl_think_budget: "Think Budget (-1默认)",
     opt_think_auto: "auto (跟随服务)", opt_think_off: "off (关闭思考)", opt_think_on: "on (开启思考)",
@@ -2759,7 +2787,7 @@ const I18N = {
     gal_tip: "点击卡片对比原图 / 成品 / 调试框",
     gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
     stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
-    btn_send_fix: "送去补刀 →", btn_reprocess: "↻ 重新去水印", btn_reprocessing: "处理中...", btn_reprocess_tip: "使用左侧当前参数和启用模板，从 input/ 原图对本张重新执行去水印", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
+    btn_send_fix: "送去补刀 →", btn_reprocess: "↻ 重新去水印", btn_reprocessing: "处理中...", btn_reprocess_tip: "使用左侧当前参数和启用模板，从 input/ 原图对本张重新执行去水印", btn_force_vlm: "↻ 强制 VLM", btn_force_vlm_tip: "跳过模板匹配，直接调用 VLM 对本张原图重新去水印", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
     btn_del_stamp: "删除", btn_disable_stamp: "禁用（不主动比对，保留文件；命中时仍可自动生成新模板）", btn_enable_stamp: "重新启用此模板",
     btn_enable_all: "全部启用", btn_disable_all: "全部禁用",
     btn_enable_all_tip: "一键启用当前目录下的所有模板", btn_disable_all_tip: "一键禁用当前目录下的所有模板（不删除文件）",
@@ -2800,7 +2828,7 @@ const I18N = {
     lbl_copy_um: "Copy unmatched (--copy-unmatched)", lbl_debug_out: "Save debug images (--debug)",
     lbl_multi: "Multi-stamp per image (--multi-stamp)", lbl_texts: "Text fallback (comma-sep, optional)", ph_texts: "Leave empty to use image stamps only",
     sec_vlm: "VLM Model & Overlay Text", btn_model_opts: "⚙ Model Opts", btn_test_vlm: "Ping VLM",
-    lbl_use_vlm: "Detect all overlaid text with VLM", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
+    lbl_use_vlm: "Detect all overlaid text with VLM", lbl_force_vlm: "Skip templates, force VLM", lbl_force_vlm_tip: "Skip OpenCV template matching and send every image straight to VLM (keeps your template enabled/disabled state intact)", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
     lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_conc: "Concurrency", lbl_vlm_conc_tip: "Max concurrent VLM requests (1-32); requires server-side parallelism (e.g. llama.cpp --parallel / vLLM)", lbl_vlm_pad: "Box pad (px)",
     lbl_think_mode: "Thinking mode", lbl_think_budget: "Think Budget (-1 auto)",
     opt_think_auto: "auto (server default)", opt_think_off: "off (disable)", opt_think_on: "on (enable)",
@@ -2813,7 +2841,7 @@ const I18N = {
     gal_tip: "Click any card to compare before / after / debug",
     gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
     stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
-    btn_send_fix: "Open in Fix Tool →", btn_reprocess: "↻ Reprocess", btn_reprocessing: "Processing...", btn_reprocess_tip: "Re-run watermark removal on this image from input/ using current sidebar settings and active templates", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
+    btn_send_fix: "Open in Fix Tool →", btn_reprocess: "↻ Reprocess", btn_reprocessing: "Processing...", btn_reprocess_tip: "Re-run watermark removal on this image from input/ using current sidebar settings and active templates", btn_force_vlm: "↻ Force VLM", btn_force_vlm_tip: "Skip template matching and re-run watermark removal on this image via VLM directly", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
     btn_del_stamp: "Delete", btn_disable_stamp: "Disable (skip active matching, keep file; may still be auto-captured as new template)", btn_enable_stamp: "Re-enable template",
     btn_enable_all: "Enable All", btn_disable_all: "Disable All",
     btn_enable_all_tip: "Enable all templates in the current stamps folder", btn_disable_all_tip: "Disable all templates without deleting files",
@@ -3053,7 +3081,7 @@ const PERSIST_IDS = [
   "dirInput","dirOutput","dirDebug","dirStamps",
   "cfgMode","cfgCleanup","cfgLamaDevice","cfgMinS","cfgMaxS","cfgAng","cfgThr","cfgEdgeThr","cfgDilate",
   "cfgMaskThr","cfgCloseK","cfgOverwrite","cfgCopyUM","cfgDebug","cfgMulti","cfgTexts",
-  "cfgUseVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmConcurrency","cfgVlmPad",
+  "cfgUseVlm","cfgForceVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmConcurrency","cfgVlmPad",
   "cfgVlmThinkMode","cfgVlmThinkBudget","cfgVlmMaxTokens","cfgVlmTemp","cfgVlmMaxSide","cfgVlmTimeout","cfgVlmImgFmt","cfgVlmExtra",
   "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter"
 ];
@@ -3399,6 +3427,11 @@ function renderModal() {
   if (mrp) {
     mrp.disabled = !item.input_rel;
     mrp.textContent = t("btn_reprocess");
+  }
+  const mfv = $("mForceVlm");
+  if (mfv) {
+    mfv.disabled = !item.input_rel;
+    mfv.textContent = t("btn_force_vlm");
   }
   const mr = $("mRestore");
   if (mr) {
@@ -3851,6 +3884,7 @@ function collectBatchCfg() {
     multi_stamp: $("cfgMulti").checked,
     texts: $("cfgTexts").value,
     use_vlm: $("cfgUseVlm").checked,
+    force_vlm: $("cfgForceVlm").checked,
     vlm_verify: $("cfgVlmVerify").checked,
     vlm_save_stamps: $("cfgVlmSaveStamps").checked,
     vlm_url: $("cfgVlmUrl").value,
@@ -3891,21 +3925,27 @@ $("btnRefresh").onclick = () => doRefresh();
 document.querySelectorAll(".nav-tab").forEach((b) => {
   b.onclick = () => switchMainTab(b.dataset.mainTab);
 });
-$("mReprocess").onclick = async () => {
+async function runModalReprocess(forceVlm = false) {
   const item = filteredResults[modalIdx];
   if (!item || !item.input_rel) return;
   const mrp = $("mReprocess");
+  const mfv = $("mForceVlm");
   const mr = $("mRestore");
   const prevBusy = !!(lastStatus && (lastStatus.running || lastStatus.discover_running));
   if (prevBusy) {
     toast(lang === "en" ? "Wait for the running job to finish first" : "请等待当前任务结束后再单独重试", 3200);
     return;
   }
-  mrp.disabled = true;
-  mrp.textContent = t("btn_reprocessing");
+  const activeBtn = forceVlm ? mfv : mrp;
+  if (mrp) mrp.disabled = true;
+  if (mfv) mfv.disabled = true;
   if (mr) mr.disabled = true;
+  if (activeBtn) activeBtn.textContent = t("btn_reprocessing");
   try {
-    const payload = Object.assign(collectBatchCfg(), { input_rel: item.input_rel, output_rel: item.output_rel || "" });
+    const extra = forceVlm
+      ? { input_rel: item.input_rel, output_rel: item.output_rel || "", force_vlm: true, use_vlm: true }
+      : { input_rel: item.input_rel, output_rel: item.output_rel || "" };
+    const payload = Object.assign(collectBatchCfg(), extra);
     const r = await apiPost("/api/reprocess", payload);
     if (!r.ok) {
       toast((lang === "en" ? "Reprocess failed: " : "重新去水印失败：") + (r.error || "error"), 3800);
@@ -3931,9 +3971,10 @@ $("mReprocess").onclick = async () => {
         : `已重新处理 ${item.name} · 警告：掩膜 0px（未擦除任何像素，请检查模板或掩膜阈值）`, 4800);
     } else {
       const lbl = r.item ? localizeBadge(r.item) : "";
+      const tag = forceVlm ? "VLM " : "";
       toast(lang === "en"
-        ? `Reprocessed: ${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`
-        : `已重新去水印：${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`, 3200);
+        ? `Reprocessed (${tag.trim() || "auto"}): ${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`
+        : `已${forceVlm ? "强制 VLM " : ""}重新去水印：${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`, 3200);
     }
     if (filteredResults.length === 0) {
       closeModal();
@@ -3946,11 +3987,13 @@ $("mReprocess").onclick = async () => {
     toast(e.message, 3800);
   } finally {
     if (modalIdx >= 0) {
-      mrp.disabled = false;
-      mrp.textContent = t("btn_reprocess");
+      if (mrp) { mrp.disabled = false; mrp.textContent = t("btn_reprocess"); }
+      if (mfv) { mfv.disabled = false; mfv.textContent = t("btn_force_vlm"); }
     }
   }
-};
+}
+$("mReprocess").onclick = () => runModalReprocess(false);
+if ($("mForceVlm")) $("mForceVlm").onclick = () => runModalReprocess(true);
 $("mRestore").onclick = async () => {
   const item = filteredResults[modalIdx];
   if (!item || !item.input_rel) return;
