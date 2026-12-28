@@ -2304,11 +2304,19 @@ BATCH_HTML = r"""<!DOCTYPE html>
     padding: 12px; display: flex; flex-direction: column; gap: 9px; min-width: 0;
     box-shadow: 0 1px 0 rgba(255,255,255,.02) inset;
   }
+  .card.collapsed { gap: 0; padding-top: 9px; padding-bottom: 9px; }
   .card-title {
     font-size: 11px; font-weight: 700; color: var(--muted);
     text-transform: uppercase; letter-spacing: .6px;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    cursor: pointer; user-select: none;
   }
+  .card-title:hover { color: #cbd5e1; }
+  .card-title-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .15s ease; color: var(--muted); flex-shrink: 0; }
+  .card.collapsed .card-chev { transform: rotate(-90deg); }
+  .card-body { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+  .card.collapsed > .card-body { display: none; }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .field label { font-size: 11.5px; color: #b8c2d6; display: flex; justify-content: space-between; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .dir-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -2525,8 +2533,9 @@ BATCH_HTML = r"""<!DOCTYPE html>
 
   <div class="batch-view" id="batchView">
     <aside class="sidebar">
-      <div class="card">
-        <div class="card-title"><span data-i18n="sec_dirs">Directories</span><span id="inCountLbl">0</span></div>
+      <div class="card" data-card-id="batch_dirs">
+        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_dirs">Directories</span></span><span id="inCountLbl">0</span></div>
+        <div class="card-body">
         <div class="field">
           <label><span data-i18n="lbl_input">input dir</span><span class="dir-status empty" id="dirStatusInput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
@@ -2555,16 +2564,18 @@ BATCH_HTML = r"""<!DOCTYPE html>
             <button type="button" class="btn sm dir-browse-btn" data-pick-key="stamps" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
           </div>
         </div>
+        </div>
       </div>
 
-      <div class="card">
+      <div class="card" data-card-id="batch_stamps">
         <div class="card-title">
-          <span><span data-i18n="sec_stamps">Templates</span> (<span id="stCount">0</span>)</span>
+          <span class="card-title-main"><span class="card-chev">▾</span><span><span data-i18n="sec_stamps">Templates</span> (<span id="stCount">0</span>)</span></span>
           <span style="display:flex;gap:5px">
             <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-title="btn_discover_tip" title="Auto-discover & extract transparent templates with VLM">🤖 Discover</button>
             <label class="btn sm" style="cursor:pointer"><span data-i18n="btn_upload">+ Upload</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
           </span>
         </div>
+        <div class="card-body">
         <div class="drawer" id="discoverDrawer">
           <div class="grid2">
             <div class="field"><label data-i18n="lbl_disc_sample">Samples (0=all)</label><input type="number" id="discSample" value="24" min="0" /></div>
@@ -2583,10 +2594,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
           </span>
         </div>
         <div class="stamps-grid" id="stampsGrid"></div>
+        </div>
       </div>
 
-      <div class="card">
-        <div class="card-title"><span data-i18n="sec_params">Matching & Inpainting</span></div>
+      <div class="card" data-card-id="batch_params">
+        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Matching & Inpainting</span></span></div>
+        <div class="card-body">
         <div class="grid2">
           <div class="field"><label data-i18n="lbl_mode">Mode</label><select id="cfgMode"><option value="inpaint" data-i18n="opt_mode_inpaint">inpaint (recommended)</option><option value="auto" data-i18n="opt_mode_auto">auto (unblend first)</option></select></div>
           <div class="field"><label data-i18n="lbl_cleanup">Backend</label><select id="cfgCleanup"><option value="lama" data-i18n="opt_clean_lama">LaMa (recommended)</option><option value="telea" data-i18n="opt_clean_telea">Telea (fast)</option><option value="none" data-i18n="opt_clean_none">none (detect only)</option></select></div>
@@ -2621,16 +2634,18 @@ BATCH_HTML = r"""<!DOCTYPE html>
         <label class="chk"><span data-i18n="lbl_debug_out">Save debug images (--debug)</span><input type="checkbox" id="cfgDebug" checked /></label>
         <label class="chk"><span data-i18n="lbl_multi">Multi-stamp per image (--multi-stamp)</span><input type="checkbox" id="cfgMulti" /></label>
         <div class="field"><label data-i18n="lbl_texts">Text fallback (comma-sep, optional)</label><input type="text" id="cfgTexts" data-i18n-ph="ph_texts" placeholder="Leave empty to use image stamps only" /></div>
+        </div>
       </div>
 
-      <div class="card">
+      <div class="card" data-card-id="batch_vlm">
         <div class="card-title">
-          <span data-i18n="sec_vlm">VLM Model & Overlay Text</span>
+          <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_vlm">VLM Model & Overlay Text</span></span>
           <span style="display:flex;gap:4px">
             <button class="btn sm ghost" id="btnToggleVlmAdv" data-i18n="btn_model_opts">⚙ Model Opts</button>
             <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm">Ping VLM</button>
           </span>
         </div>
+        <div class="card-body">
         <label class="chk"><span data-i18n="lbl_use_vlm">Detect all overlaid text with VLM</span><input type="checkbox" id="cfgUseVlm" /></label>
         <label class="chk" data-i18n-title="lbl_force_vlm_tip" title="Skip OpenCV template matching and send every image straight to VLM (keeps your template enabled/disabled state intact)"><span data-i18n="lbl_force_vlm">Skip templates, force VLM</span><input type="checkbox" id="cfgForceVlm" /></label>
         <label class="chk"><span data-i18n="lbl_vlm_verify">Post-inpaint VLM verification</span><input type="checkbox" id="cfgVlmVerify" /></label>
@@ -2673,6 +2688,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
             <label data-i18n="lbl_extra_json">Extra JSON payload (optional)</label>
             <textarea id="cfgVlmExtra" placeholder='{"top_p": 0.9}'></textarea>
           </div>
+        </div>
         </div>
       </div>
     </aside>
@@ -4056,6 +4072,27 @@ window.addEventListener("message", (e) => {
     fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
   }
 });
+
+(function wireCollapsibleCards() {
+  const KEY = "wm_batch_collapsed";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch { saved = {}; }
+  document.querySelectorAll(".sidebar .card[data-card-id]").forEach((card) => {
+    const id = card.dataset.cardId;
+    const title = card.querySelector(":scope > .card-title");
+    if (!title) return;
+    if (saved[id]) card.classList.add("collapsed");
+    title.setAttribute("aria-expanded", String(!card.classList.contains("collapsed")));
+    title.addEventListener("click", (e) => {
+      if (e.target.closest("button, label, input, select, a")) return;
+      const col = card.classList.toggle("collapsed");
+      title.setAttribute("aria-expanded", String(!col));
+      if (col) saved[id] = 1;
+      else delete saved[id];
+      localStorage.setItem(KEY, JSON.stringify(saved));
+    });
+  });
+})();
 
 (function wireSidebarResizer() {
   const bar = $("sidebarResizer");

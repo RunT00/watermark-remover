@@ -1240,7 +1240,14 @@ WEB_HTML = r"""<!DOCTYPE html>
   /* Right inspector */
   .sidebar-right { background: var(--panel); padding: 10px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
   .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+  .card.collapsed { gap: 0; padding-top: 8px; padding-bottom: 8px; }
+  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; cursor: pointer; user-select: none; }
+  .card-title:hover { color: #cbd5e1; }
+  .card-title-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .15s ease; color: var(--muted); flex-shrink: 0; }
+  .card.collapsed .card-chev { transform: rotate(-90deg); }
+  .card-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .card.collapsed > .card-body { display: none; }
   .stamp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; min-width: 0; }
   .stamp-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; overflow: hidden; }
   .stamp-card.active { border-color: var(--accent); background: #19263a; }
@@ -1248,7 +1255,17 @@ WEB_HTML = r"""<!DOCTYPE html>
   .stamp-card span { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; max-width: 100%; text-align: center; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .row label { font-size: 12px; color: #cfd5e2; }
-  .row .val { font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--accent); min-width: 48px; text-align: right; }
+  .val-edit { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+  .val-num {
+    width: 60px; background: var(--bg); color: var(--accent); border: 1px solid var(--border);
+    border-radius: 5px; padding: 1px 5px; font-size: 11.5px; text-align: right;
+    font-variant-numeric: tabular-nums; font-family: inherit; outline: none;
+    user-select: text; -webkit-user-select: text; transition: border-color .12s;
+    -moz-appearance: textfield;
+  }
+  .val-num::-webkit-outer-spin-button, .val-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .val-num:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .18); }
+  .val-unit { font-size: 11px; color: var(--muted); min-width: 14px; text-align: left; }
   input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; cursor: pointer; }
   .toggle-row input { accent-color: var(--accent); cursor: pointer; width: 15px; height: 15px; }
@@ -1315,69 +1332,79 @@ WEB_HTML = r"""<!DOCTYPE html>
 
   <div class="side-resizer right" id="resizerRight" data-i18n-title="tip_resize_right" title="Drag to resize right panel (double-click to reset)"></div>
   <aside class="sidebar-right">
-    <div class="card">
+    <div class="card" data-card-id="fix_stamps">
       <div class="card-title">
-        <span data-i18n="sec_stamps">Templates</span>
+        <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_stamps">Templates</span></span>
         <span style="display:flex;gap:4px;align-items:center">
           <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" data-i18n-title="tip_crop_stamp" title="Drag a box on the image to extract a new watermark into stamps/" data-i18n="crop_stamp">+ Crop Stamp</button>
           <span style="color:#6d7588;font-size:10px">[ / ]</span>
         </span>
       </div>
-      <div class="stamp-grid" id="stampGrid"></div>
-      <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">Auto-fit Scale / Angle</span> <span class="kbd">F</span></button>
+      <div class="card-body">
+        <div class="stamp-grid" id="stampGrid"></div>
+        <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">Auto-fit Scale / Angle</span> <span class="kbd">F</span></button>
+      </div>
     </div>
 
-    <div class="card">
-      <div class="card-title" data-i18n="sec_params">Stamp &amp; Mask</div>
-      <div>
-        <div class="row"><label data-i18n="l_scale">Scale</label><span class="val" id="valScale">1.00×</span></div>
-        <input type="range" id="rngScale" min="0.15" max="4.0" step="0.01" value="1.0" />
+    <div class="card" data-card-id="fix_params">
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Stamp &amp; Mask</span></span></div>
+      <div class="card-body">
+        <div>
+          <div class="row"><label data-i18n="l_scale">Scale</label><span class="val-edit"><input type="number" class="val-num" id="numScale" min="0.15" max="4.0" step="0.01" value="1.00" /><span class="val-unit">×</span></span></div>
+          <input type="range" id="rngScale" min="0.15" max="4.0" step="0.01" value="1.0" />
+        </div>
+        <div>
+          <div class="row"><label data-i18n="l_angle">Rotation</label><span class="val-edit"><input type="number" class="val-num" id="numAngle" min="-45" max="45" step="0.5" value="0.0" /><span class="val-unit">°</span></span></div>
+          <input type="range" id="rngAngle" min="-45" max="45" step="0.5" value="0" />
+        </div>
+        <div>
+          <div class="row"><label data-i18n="l_dilate">Dilate</label><span class="val-edit"><input type="number" class="val-num" id="numDilate" min="0" max="6" step="1" value="3" /><span class="val-unit">px</span></span></div>
+          <input type="range" id="rngDilate" min="0" max="6" step="1" value="3" />
+        </div>
+        <div>
+          <div class="row"><label data-i18n="l_brush">Brush radius</label><span class="val-edit"><input type="number" class="val-num" id="numBrush" min="3" max="80" step="1" value="12" /><span class="val-unit">px</span></span></div>
+          <input type="range" id="rngBrush" min="3" max="80" step="1" value="12" />
+        </div>
+        <label class="toggle-row"><span><span data-i18n="l_close">Morph close gaps</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
+        <label class="toggle-row"><span><span data-i18n="l_snap">Auto-snap on click</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
       </div>
-      <div>
-        <div class="row"><label data-i18n="l_angle">Rotation</label><span class="val" id="valAngle">0.0°</span></div>
-        <input type="range" id="rngAngle" min="-45" max="45" step="0.5" value="0" />
-      </div>
-      <div>
-        <div class="row"><label data-i18n="l_dilate">Dilate</label><span class="val" id="valDilate">3 px</span></div>
-        <input type="range" id="rngDilate" min="0" max="6" step="1" value="3" />
-      </div>
-      <div>
-        <div class="row"><label data-i18n="l_brush">Brush radius</label><span class="val" id="valBrush">12 px</span></div>
-        <input type="range" id="rngBrush" min="3" max="80" step="1" value="12" />
-      </div>
-      <label class="toggle-row"><span><span data-i18n="l_close">Morph close gaps</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
-      <label class="toggle-row"><span><span data-i18n="l_snap">Auto-snap on click</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
     </div>
 
-    <div class="card">
-      <div class="card-title" data-i18n="sec_mode">Repair Mode</div>
-      <label class="toggle-row"><span><span data-i18n="l_queue">Queue mode (batch mask)</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
-      <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">Apply Queue</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
-      <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">Clear Mask</button>
+    <div class="card" data-card-id="fix_mode">
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_mode">Repair Mode</span></span></div>
+      <div class="card-body">
+        <label class="toggle-row"><span><span data-i18n="l_queue">Queue mode (batch mask)</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
+        <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">Apply Queue</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
+        <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">Clear Mask</button>
+      </div>
     </div>
 
-    <div class="card">
-      <div class="card-title" data-i18n="sec_nav">Navigation</div>
-      <div class="btn-row">
-        <button class="btn" id="btnPrev">← <span data-i18n="prev">Prev</span> <span class="kbd">P</span></button>
-        <button class="btn" id="btnNext"><span data-i18n="next">Next</span> <span class="kbd">N</span> →</button>
+    <div class="card" data-card-id="fix_nav">
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_nav">Navigation</span></span></div>
+      <div class="card-body">
+        <div class="btn-row">
+          <button class="btn" id="btnPrev">← <span data-i18n="prev">Prev</span> <span class="kbd">P</span></button>
+          <button class="btn" id="btnNext"><span data-i18n="next">Next</span> <span class="kbd">N</span> →</button>
+        </div>
+        <div class="btn-row-3">
+          <button class="btn" id="btnZoomOut" data-i18n="z_out">Zoom -</button>
+          <button class="btn" id="btnZoom1">100%</button>
+          <button class="btn" id="btnZoomIn" data-i18n="z_in">Zoom +</button>
+        </div>
+        <button class="btn" id="btnShutdown" style="color:#f87171; border-color:#4c1d1d;" data-i18n="shutdown">Stop Server</button>
       </div>
-      <div class="btn-row-3">
-        <button class="btn" id="btnZoomOut" data-i18n="z_out">Zoom -</button>
-        <button class="btn" id="btnZoom1">100%</button>
-        <button class="btn" id="btnZoomIn" data-i18n="z_in">Zoom +</button>
-      </div>
-      <button class="btn" id="btnShutdown" style="color:#f87171; border-color:#4c1d1d;" data-i18n="shutdown">Stop Server</button>
     </div>
 
-    <div class="card hints" id="hintsCard" data-i18n-html="hints_html">
-      <b>Shortcuts:</b><br/>
-      • Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>
-      • Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>
-      • Stamp mode <b>right-drag</b>: quick brush/rect<br/>
-      • Stamps can extend outside the frame for clipped edge watermarks<br/>
-      • <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>
-      • Hold <span class="kbd">\</span> to peek original; click Split for slider compare
+    <div class="card" data-card-id="fix_hints">
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_hints">Shortcuts</span></span></div>
+      <div class="card-body hints" id="hintsCard" data-i18n-html="hints_html">
+        • Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>
+        • Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>
+        • Stamp mode <b>right-drag</b>: quick brush/rect<br/>
+        • Stamps can extend outside the frame for clipped edge watermarks<br/>
+        • <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>
+        • Hold <span class="kbd">\</span> to peek original; click Split for slider compare
+      </div>
     </div>
   </aside>
 
@@ -1418,7 +1445,8 @@ const FIX_I18N = {
     sec_mode: "修补模式", l_queue: "队列模式 (攒多处一次修)", flush: "执行队列修补", clear_q: "清空待修蒙版",
     sec_nav: "导航与操作", prev: "上一张", next: "下一张", z_out: "缩小", z_in: "放大", shutdown: "退出本地服务",
     st_file: "图片", st_dim: "尺寸", st_coord: "坐标", st_zoom: "视图",
-    hints_html: `<b>快捷键速查：</b><br/>• 滚轮：缩放画面（<span class="kbd">Alt</span>+滚轮缩放模板，<span class="kbd">Shift</span>+滚轮调笔刷）<br/>• 中键拖拽 / 按住 <span class="kbd">Space</span>：平移画布<br/>• 盖章模式下<b>右键拖拽</b>：直接涂抹/框选<br/>• 模板可自由拖出灰框外对齐边缘截断水印<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转 1°（加 Shift 旋转 5°）<br/>• 按住 <span class="kbd">\\</span> 看原图；点击「原图对比」切换分屏滑块`,
+    sec_hints: "快捷键速查",
+    hints_html: `• 滚轮：缩放画面（<span class="kbd">Alt</span>+滚轮缩放模板，<span class="kbd">Shift</span>+滚轮调笔刷）<br/>• 中键拖拽 / 按住 <span class="kbd">Space</span>：平移画布<br/>• 盖章模式下<b>右键拖拽</b>：直接涂抹/框选<br/>• 模板可自由拖出灰框外对齐边缘截断水印<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转 1°（加 Shift 旋转 5°）<br/>• 按住 <span class="kbd">\\</span> 看原图；点击「原图对比」切换分屏滑块`,
     busy_repair: "正在修补...", busy_load: "加载图片...", busy_autofit: "自动匹配尺寸与角度...",
     busy_stamp: "盖章修补中...", busy_save: "保存中...", busy_crop: "提取水印模板...",
     lbl_fill: "占比", lbl_stamp: "模板", lbl_queue_batch: "队列批量", lbl_rect: "矩形框", lbl_brush: "画笔",
@@ -1459,7 +1487,8 @@ const FIX_I18N = {
     sec_mode: "Repair Mode", l_queue: "Queue mode (batch mask)", flush: "Apply Queue", clear_q: "Clear Mask",
     sec_nav: "Navigation", prev: "Prev", next: "Next", z_out: "Zoom -", z_in: "Zoom +", shutdown: "Stop Server",
     st_file: "Image", st_dim: "Size", st_coord: "Cursor", st_zoom: "Zoom",
-    hints_html: `<b>Shortcuts:</b><br/>• Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>• Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>• Stamp mode <b>right-drag</b>: quick brush/rect<br/>• Stamps can extend outside the frame for clipped edge watermarks<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>• Hold <span class="kbd">\\</span> to peek original; click Split for slider compare`,
+    sec_hints: "Shortcuts",
+    hints_html: `• Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>• Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>• Stamp mode <b>right-drag</b>: quick brush/rect<br/>• Stamps can extend outside the frame for clipped edge watermarks<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>• Hold <span class="kbd">\\</span> to peek original; click Split for slider compare`,
     busy_repair: "Inpainting...", busy_load: "Loading image...", busy_autofit: "Auto-fitting scale & angle...",
     busy_stamp: "Stamp inpainting...", busy_save: "Saving...", busy_crop: "Extracting template...",
     lbl_fill: "fill", lbl_stamp: "Template", lbl_queue_batch: "Queue", lbl_rect: "Rect", lbl_brush: "Brush",
@@ -1928,13 +1957,13 @@ function setTool(t) {
 
 function syncControls() {
   $("rngScale").value = state.scale;
-  $("valScale").textContent = `${state.scale.toFixed(2)}×`;
+  if (document.activeElement !== $("numScale")) $("numScale").value = state.scale.toFixed(2);
   $("rngAngle").value = state.angle;
-  $("valAngle").textContent = `${state.angle >= 0 ? "+" : ""}${state.angle.toFixed(1)}°`;
+  if (document.activeElement !== $("numAngle")) $("numAngle").value = state.angle.toFixed(1);
   $("rngDilate").value = state.dilate;
-  $("valDilate").textContent = `${state.dilate} px`;
+  if (document.activeElement !== $("numDilate")) $("numDilate").value = String(state.dilate);
   $("rngBrush").value = state.brushRadius;
-  $("valBrush").textContent = `${state.brushRadius} px`;
+  if (document.activeElement !== $("numBrush")) $("numBrush").value = String(state.brushRadius);
   $("chkClose").checked = state.close;
   $("chkSnap").checked = state.autoSnap;
   $("chkQueue").checked = state.queueMode;
@@ -2316,7 +2345,7 @@ canvas.addEventListener("wheel", (e) => {
 
 // Keyboard shortcuts
 window.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT" && e.target.type === "text") return;
+  if (e.target.tagName === "INPUT" && (e.target.type === "text" || e.target.type === "number")) return;
   const k = e.key;
   if (k === " " && !state.queueMode) {
     e.preventDefault();
@@ -2406,10 +2435,72 @@ document.querySelectorAll("#filterTabs button").forEach((b) => {
     renderImageList();
   };
 });
-$("rngScale").oninput = (e) => { state.scale = parseFloat(e.target.value); syncControls(); scheduleStampMask(); };
-$("rngAngle").oninput = (e) => { state.angle = parseFloat(e.target.value); syncControls(); scheduleStampMask(); };
-$("rngDilate").oninput = (e) => { state.dilate = parseInt(e.target.value, 10); syncControls(); scheduleStampMask(); };
-$("rngBrush").oninput = (e) => { state.brushRadius = parseInt(e.target.value, 10); syncControls(); render(); };
+function bindSliderPair(rngId, numId, min, max, isInt, setter, after) {
+  const rng = $(rngId);
+  const num = $(numId);
+  rng.oninput = (e) => {
+    const v = isInt ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
+    if (!Number.isFinite(v)) return;
+    setter(v);
+    syncControls();
+    after();
+  };
+  const commit = (clampFinal) => {
+    const raw = num.value.trim();
+    if (raw === "" || raw === "-" || raw === ".") {
+      if (clampFinal) syncControls();
+      return;
+    }
+    let v = isInt ? parseInt(raw, 10) : parseFloat(raw);
+    if (!Number.isFinite(v)) {
+      if (clampFinal) syncControls();
+      return;
+    }
+    if (clampFinal) {
+      v = Math.max(min, Math.min(max, v));
+      setter(v);
+      syncControls();
+      after();
+    } else if (v >= min && v <= max) {
+      setter(v);
+      rng.value = v;
+      after();
+    }
+  };
+  num.addEventListener("input", () => commit(false));
+  num.addEventListener("change", () => commit(true));
+  num.addEventListener("blur", () => commit(true));
+  num.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); commit(true); num.blur(); }
+    else if (e.key === "Escape") { e.preventDefault(); num.blur(); syncControls(); }
+  });
+}
+bindSliderPair("rngScale", "numScale", 0.15, 4.0, false, (v) => { state.scale = v; }, scheduleStampMask);
+bindSliderPair("rngAngle", "numAngle", -45, 45, false, (v) => { state.angle = v; }, scheduleStampMask);
+bindSliderPair("rngDilate", "numDilate", 0, 6, true, (v) => { state.dilate = v; }, scheduleStampMask);
+bindSliderPair("rngBrush", "numBrush", 3, 80, true, (v) => { state.brushRadius = v; }, render);
+
+(function wireCollapsibleCards() {
+  const KEY = "wm_fix_collapsed";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch { saved = {}; }
+  document.querySelectorAll(".sidebar-right .card[data-card-id]").forEach((card) => {
+    const id = card.dataset.cardId;
+    const title = card.querySelector(":scope > .card-title");
+    if (!title) return;
+    if (saved[id]) card.classList.add("collapsed");
+    title.setAttribute("aria-expanded", String(!card.classList.contains("collapsed")));
+    title.addEventListener("click", (e) => {
+      if (e.target.closest("button, label, input, select, a")) return;
+      const col = card.classList.toggle("collapsed");
+      title.setAttribute("aria-expanded", String(!col));
+      if (col) saved[id] = 1;
+      else delete saved[id];
+      localStorage.setItem(KEY, JSON.stringify(saved));
+    });
+  });
+})();
 $("chkClose").onchange = (e) => { state.close = e.target.checked; scheduleStampMask(); };
 $("chkSnap").onchange = (e) => { state.autoSnap = e.target.checked; };
 $("chkQueue").onchange = (e) => { state.queueMode = e.target.checked; if (!state.queueMode) clearPendingMask(); syncControls(); };
