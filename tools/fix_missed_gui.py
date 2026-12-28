@@ -2206,7 +2206,7 @@ window.addEventListener("mousemove", (e) => {
   }
   if (state.drawing) {
     const cpt = { x: Math.max(0, Math.min(state.curr.w - 1, pt.x)), y: Math.max(0, Math.min(state.curr.h - 1, pt.y)) };
-    if (state.drawTool === "rect") {
+    if (state.drawTool === "rect" || state.drawTool === "crop_stamp") {
       state.rectEnd = cpt;
     } else {
       const targetCtx = state.queueMode ? state.maskCtx : state.tmpCtx;
