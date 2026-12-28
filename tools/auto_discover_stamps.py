@@ -33,6 +33,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -40,7 +41,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Collection, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -457,16 +458,28 @@ def full_stamp_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return max(0.0, best)
 
 
-def match_existing_stamps(new_rgba: np.ndarray, stamps_dir: Path, dup_cc: float = 0.80) -> Optional[Tuple[str, float]]:
-    """Deduplicate against existing templates in stamps/ to avoid writing near-identical auto_*.png files."""
+def match_existing_stamps(
+    new_rgba: np.ndarray,
+    stamps_dir: Path,
+    dup_cc: float = 0.80,
+    ignore_files: Optional[Collection[str]] = None,
+) -> Optional[Tuple[str, float]]:
+    """Deduplicate against existing templates in stamps/ to avoid writing near-identical auto_*.png files.
+
+    Files listed in ignore_files (e.g. manually disabled templates) are skipped so a re-encountered
+    watermark can still be auto-captured as a new template file.
+    """
     if not stamps_dir.is_dir():
         return None
     new_alpha = (new_rgba[:, :, 3].astype(np.float32) / 255.0)
     if new_alpha.shape[0] < 10 or new_alpha.shape[1] < 10:
         return None
+    ignored = {os.path.normcase(Path(x).name) for x in ignore_files} if ignore_files else set()
     best: Optional[Tuple[str, float]] = None
     for p in sorted(stamps_dir.iterdir()):
         if not p.is_file() or p.suffix.lower() not in rwb.IMAGE_EXTS:
+            continue
+        if ignored and os.path.normcase(p.name) in ignored:
             continue
         try:
             st = rwb.load_stamp_template(p)
@@ -495,6 +508,7 @@ def discover_stamps(
     timeout: float = 60.0,
     vlm_opts: Optional[Dict[str, object]] = None,
     vlm_concurrency: int = 1,
+    ignore_files: Optional[Collection[str]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, object]:
@@ -596,7 +610,7 @@ def discover_stamps(
             log(f"  [Ignore empty #{ci}] slug={cl.slug}")
             continue
 
-        dup = match_existing_stamps(rgba, stamps_dir, dup_cc=dup_cc)
+        dup = match_existing_stamps(rgba, stamps_dir, dup_cc=dup_cc, ignore_files=ignore_files)
         if dup is not None:
             log(f"  [Skip dup #{ci}] slug={cl.slug} matches {dup[0]} (cc={dup[1]:.3f})")
             skipped_dups.append({"slug": cl.slug, "existing": dup[0], "cc": round(dup[1], 3)})

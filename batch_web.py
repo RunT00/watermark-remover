@@ -179,6 +179,69 @@ class BatchManager:
                     self.fix_wb.args.lama_device = dev_pref
         return {"ok": True}
 
+    def _stamps_dir_key(self, st_dir: Path) -> str:
+        return os.path.normcase(str(st_dir.resolve()))
+
+    def _get_disabled_stamps_set(self, st_dir: Optional[Path] = None) -> set[str]:
+        sdir = st_dir or self.last_dirs["stamps"]
+        prefs = self.load_prefs()
+        raw_map = prefs.get("_disabled_stamps")
+        if not isinstance(raw_map, dict):
+            return set()
+        items = raw_map.get(self._stamps_dir_key(sdir))
+        if not isinstance(items, list):
+            return set()
+        return {str(x) for x in items if isinstance(x, str) and x}
+
+    def _set_disabled_stamps_set(self, st_dir: Path, names: set[str]) -> None:
+        key = self._stamps_dir_key(st_dir)
+        with self.lock:
+            existing = self.load_prefs()
+            raw_map = existing.get("_disabled_stamps")
+            new_map: Dict[str, List[str]] = {}
+            if isinstance(raw_map, dict):
+                for k, v in raw_map.items():
+                    if isinstance(k, str) and isinstance(v, list):
+                        new_map[k] = [str(x) for x in v if isinstance(x, str) and x]
+            if names:
+                new_map[key] = sorted(names)
+            else:
+                new_map.pop(key, None)
+            existing["_disabled_stamps"] = new_map
+            self.config_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def toggle_stamp_disabled(self, filename: str, disabled: Optional[bool] = None) -> Dict[str, object]:
+        fn = _safe_filename(filename)
+        sdir = self.last_dirs["stamps"]
+        p = (sdir / fn).resolve()
+        if not rwb.is_inside_dir(p, sdir) or not p.is_file():
+            raise FileNotFoundError(f"Template not found: {fn}")
+        exact_name = p.name
+        norm_target = os.path.normcase(exact_name)
+        cur_set = self._get_disabled_stamps_set(sdir)
+        is_currently_disabled = any(os.path.normcase(x) == norm_target for x in cur_set)
+        new_state = (not is_currently_disabled) if disabled is None else bool(disabled)
+        updated = {x for x in cur_set if os.path.normcase(x) != norm_target}
+        if new_state:
+            updated.add(exact_name)
+        self._set_disabled_stamps_set(sdir, updated)
+        if new_state:
+            self._append_log(self._tr(
+                f"已禁用模板: {exact_name}（不主动比对，命中时仍可自动生成新模板）",
+                f"Disabled template: {exact_name} (skipped in active matching; new template may still be auto-captured)",
+            ))
+        else:
+            self._append_log(self._tr(f"已启用模板: {exact_name}", f"Enabled template: {exact_name}"))
+        with self.lock:
+            busy = bool(self.running or self.discover_running)
+        return {
+            "ok": True,
+            "file": exact_name,
+            "disabled": new_state,
+            "busy": busy,
+            "stamps": self.list_stamps_info(sdir),
+        }
+
     def _build_fix_args(self) -> argparse.Namespace:
         return argparse.Namespace(
             cleanup="lama",
@@ -274,6 +337,8 @@ class BatchManager:
             "is_dir": False,
             "status": "err",
             "count": 0,
+            "enabled_count": 0,
+            "disabled_count": 0,
             "error_count": 0,
             "error_files": [],
             "error": "",
@@ -298,7 +363,9 @@ class BatchManager:
             base["error"] = str(e)
             return base
 
+        disabled_norm = {os.path.normcase(x) for x in self._get_disabled_stamps_set(st_dir)}
         ok_count = 0
+        disabled_count = 0
         err_count = 0
         err_files: List[str] = []
         for p in entries:
@@ -325,17 +392,22 @@ class BatchManager:
                 self._stamp_check_cache[ck] = (mtime, size, ok_flag, err_msg)
             if ok_flag:
                 ok_count += 1
+                if os.path.normcase(p.name) in disabled_norm:
+                    disabled_count += 1
             else:
                 err_count += 1
                 if len(err_files) < 5:
                     err_files.append(f"{p.name}: {err_msg}" if err_msg else p.name)
 
+        enabled_count = max(0, ok_count - disabled_count)
         base["count"] = ok_count
+        base["enabled_count"] = enabled_count
+        base["disabled_count"] = disabled_count
         base["error_count"] = err_count
         base["error_files"] = err_files
-        if ok_count > 0 and err_count == 0:
+        if ok_count > 0 and err_count == 0 and enabled_count > 0:
             base["status"] = "ok"
-        elif ok_count > 0 and err_count > 0:
+        elif ok_count > 0 and (err_count > 0 or enabled_count == 0):
             base["status"] = "warn"
         elif ok_count == 0 and err_count > 0:
             base["status"] = "err"
@@ -606,9 +678,11 @@ class BatchManager:
         items: List[Dict[str, object]] = []
         if not sdir.is_dir():
             return items
+        disabled_norm = {os.path.normcase(x) for x in self._get_disabled_stamps_set(sdir)}
         for p in sorted(sdir.iterdir()):
             if not p.is_file() or p.suffix.lower() not in rwb.IMAGE_EXTS:
                 continue
+            is_disabled = os.path.normcase(p.name) in disabled_norm
             try:
                 mtime = p.stat().st_mtime
                 ck = str(p.resolve())
@@ -638,6 +712,7 @@ class BatchManager:
                     "mode_key": mode_key,
                     "mode_tag": mode_tag,
                     "desc": st.desc,
+                    "disabled": is_disabled,
                     "thumb": self._stamp_thumb_cache[ck][1],
                 })
             except Exception as e:
@@ -650,6 +725,7 @@ class BatchManager:
                     "mode_key": "error",
                     "mode_tag": "Read Error",
                     "desc": str(e),
+                    "disabled": is_disabled,
                     "thumb": "",
                 })
         return items
@@ -736,6 +812,10 @@ class BatchManager:
         out_p.write_bytes(raw)
         self._stamp_thumb_cache.pop(str(out_p.resolve()), None)
         self._stamp_check_cache.pop(str(out_p.resolve()), None)
+        cur_dis = self._get_disabled_stamps_set(sdir)
+        norm_fn = os.path.normcase(fn)
+        if any(os.path.normcase(x) == norm_fn for x in cur_dis):
+            self._set_disabled_stamps_set(sdir, {x for x in cur_dis if os.path.normcase(x) != norm_fn})
         self._append_log(self._tr(f"已上传模板: {fn}", f"Uploaded template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
@@ -748,6 +828,10 @@ class BatchManager:
         p.unlink()
         self._stamp_thumb_cache.pop(str(p), None)
         self._stamp_check_cache.pop(str(p), None)
+        cur_dis = self._get_disabled_stamps_set(sdir)
+        norm_fn = os.path.normcase(p.name)
+        if any(os.path.normcase(x) == norm_fn for x in cur_dis):
+            self._set_disabled_stamps_set(sdir, {x for x in cur_dis if os.path.normcase(x) != norm_fn})
         self._append_log(self._tr(f"已删除模板: {fn}", f"Deleted template: {fn}"))
         return {"ok": True, "stamps": self.list_stamps_info(sdir)}
 
@@ -982,6 +1066,7 @@ class BatchManager:
                 return
             crops_dir = (dbg_dir / "_auto_discover") if save_crops else None
 
+            disabled_files = self._get_disabled_stamps_set(st_dir)
             summary = ads.discover_stamps(
                 in_dir=in_dir,
                 stamps_dir=st_dir,
@@ -997,6 +1082,7 @@ class BatchManager:
                 timeout=vlm_timeout,
                 vlm_opts=vlm_opts,
                 vlm_concurrency=vlm_concurrency,
+                ignore_files=disabled_files,
                 log_cb=self._append_log,
                 stop_check=self.stop_event.is_set,
             )
@@ -1116,10 +1202,20 @@ class BatchManager:
                 self.current_file = self._tr("正在加载水印模板...", "Loading templates...")
             self._append_log(self._tr("[准备] 正在加载水印模板...", "[Setup] Loading watermark templates..."))
 
+            disabled_files = self._get_disabled_stamps_set(st_dir)
+            disabled_norm = {os.path.normcase(x) for x in disabled_files}
+            disabled_skipped_cnt = 0
             stamps: List[rwb.StampTemplate] = []
             if st_dir.is_dir():
                 for p in sorted(st_dir.iterdir()):
                     if p.is_file() and p.suffix.lower() in rwb.IMAGE_EXTS:
+                        if os.path.normcase(p.name) in disabled_norm:
+                            disabled_skipped_cnt += 1
+                            self._append_log(self._tr(
+                                f"[禁用模板] {p.name}（已跳过主动比对）",
+                                f"[Disabled stamp] {p.name} (skipped in active matching)",
+                            ))
+                            continue
                         try:
                             st = rwb.load_stamp_template(p)
                             stamps.append(st)
@@ -1132,12 +1228,23 @@ class BatchManager:
 
             fallback_texts = rwb.parse_texts_arg(texts_raw)
             font_info = rwb.find_default_font()
-            if not stamps and not fallback_texts:
-                self._append_log(self._tr(
-                    f"[错误] {st_dir} 中未找到模板，且未填写文字兜底。",
-                    f"[Error] No templates found in {st_dir} and no text fallback set.",
-                ))
+            if not stamps and not fallback_texts and not vlm_url:
+                if disabled_skipped_cnt > 0:
+                    self._append_log(self._tr(
+                        f"[错误] {st_dir} 中的 {disabled_skipped_cnt} 个模板已全部禁用，且未填写文字兜底或启用 VLM。",
+                        f"[Error] All {disabled_skipped_cnt} template(s) in {st_dir} are disabled, and no text fallback or VLM is enabled.",
+                    ))
+                else:
+                    self._append_log(self._tr(
+                        f"[错误] {st_dir} 中未找到模板，且未填写文字兜底。",
+                        f"[Error] No templates found in {st_dir} and no text fallback set.",
+                    ))
                 return
+            if not stamps and not fallback_texts and vlm_url:
+                self._append_log(self._tr(
+                    f"[提示] 当前无启用模板（已禁用 {disabled_skipped_cnt} 个），将仅使用 VLM 检测。",
+                    f"[Info] No active templates ({disabled_skipped_cnt} disabled); running in VLM-only mode.",
+                ))
 
             with self.lock:
                 self.current_file = self._tr("正在扫描 input 目录...", "Scanning input directory...")
@@ -1213,9 +1320,13 @@ class BatchManager:
                         ))
 
             self._append_log(
-                (f"开始批处理：共 {len(images)} 张（待处理 {pending_count} 张）| 模板 {len(stamps)} 个 | {mode}/{cleanup}{dev_tag}"
+                (f"开始批处理：共 {len(images)} 张（待处理 {pending_count} 张）| 启用模板 {len(stamps)} 个"
+                 + (f"（已禁用 {disabled_skipped_cnt}）" if disabled_skipped_cnt else "")
+                 + f" | {mode}/{cleanup}{dev_tag}"
                  if self.ui_lang != "en"
-                 else f"Starting batch: {len(images)} images ({pending_count} pending) | stamps={len(stamps)} | {mode}/{cleanup}{dev_tag}")
+                 else f"Starting batch: {len(images)} images ({pending_count} pending) | stamps={len(stamps)}"
+                 + (f" ({disabled_skipped_cnt} disabled)" if disabled_skipped_cnt else "")
+                 + f" | {mode}/{cleanup}{dev_tag}")
                 + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'}, conc={vlm_concurrency})" if vlm_url else "")
             )
             resume_logged = False
@@ -1335,7 +1446,11 @@ class BatchManager:
                             if vlm_boxes:
                                 if vlm_save_stamps:
                                     with stamps_lock:
-                                        new_sts = rwb.try_save_vlm_stamps(img, vlm_items, st_dir, stamps, log_cb=self._append_log)
+                                        new_sts = rwb.try_save_vlm_stamps(
+                                            img, vlm_items, st_dir, stamps,
+                                            log_cb=self._append_log,
+                                            ignore_files=disabled_files,
+                                        )
                                         if new_sts:
                                             stamp_hint_names = [st.name for st in stamps]
                                             with self.lock:
@@ -1805,9 +1920,28 @@ BATCH_HTML = r"""<!DOCTYPE html>
     padding: 6px; display: flex; flex-direction: column; gap: 4px; align-items: center; transition: .12s;
   }
   .st-item:hover { border-color: var(--border-hi); }
+  .st-item.disabled { background: #090c11; border-style: dashed; border-color: #475569; }
+  .st-item.disabled img { filter: grayscale(1); opacity: .42; }
+  .st-item.disabled .st-name { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(139,150,173,.48); }
+  .st-item.disabled .st-sub { opacity: .7; }
   .st-item img { width: 100%; height: 50px; object-fit: contain; background: #080a0e; border-radius: 5px; }
   .st-item .st-name { font-size: 11px; font-weight: 600; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .st-item .st-sub { font-size: 10px; color: var(--muted); }
+  .st-toggle {
+    position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,.78); color: #cbd5e1;
+    border: 1px solid #3f4b61; border-radius: 5px; width: 19px; height: 19px; font-size: 11px;
+    line-height: 1; cursor: pointer; display: none; align-items: center; justify-content: center;
+    padding: 0; transition: .12s;
+  }
+  .st-item:hover .st-toggle { display: flex; }
+  .st-toggle:hover { border-color: #f59e0b; color: #fcd34d; }
+  .st-item.disabled .st-toggle {
+    display: flex; width: auto; height: 18px; padding: 0 5px; font-size: 9.5px; font-weight: 700;
+    background: rgba(120, 53, 15, .42); border-color: rgba(245, 158, 11, .48); color: #fcd34d;
+  }
+  .st-item.disabled .st-toggle:hover {
+    background: rgba(30, 64, 175, .55); border-color: var(--accent); color: #dbeafe;
+  }
   .st-del {
     position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.78); color: #f87171;
     border: 1px solid #5c1f1f; border-radius: 5px; width: 19px; height: 19px; font-size: 12px;
@@ -2205,7 +2339,9 @@ const I18N = {
     gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
     stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
     btn_send_fix: "送去补刀 →", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
-    btn_del_stamp: "删除", btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
+    btn_del_stamp: "删除", btn_disable_stamp: "禁用（不主动比对，保留文件；命中时仍可自动生成新模板）", btn_enable_stamp: "重新启用此模板",
+    st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
+    btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
     state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
     prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
     log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
@@ -2254,7 +2390,9 @@ const I18N = {
     gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
     stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
     btn_send_fix: "Open in Fix Tool →", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
-    btn_del_stamp: "Delete", btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
+    btn_del_stamp: "Delete", btn_disable_stamp: "Disable (skip active matching, keep file; may still be auto-captured as new template)", btn_enable_stamp: "Re-enable template",
+    st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
+    btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
     state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
     prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
     log_ready: "Ready. Adjust settings on the left and click Start Batch.",
@@ -2347,6 +2485,8 @@ function formatDirStat(key, st) {
   const errCnt = Number(st.error_count || 0);
   const errFiles = Array.isArray(st.error_files) ? st.error_files : [];
   if (key === "stamps") {
+    const disCnt = Number(st.disabled_count || 0);
+    const enCnt = Math.max(0, Number(st.enabled_count !== undefined ? st.enabled_count : (cnt - disCnt)));
     const unit = lang === "en" ? (cnt === 1 ? "stamp" : "stamps") : "个模板";
     if (errCnt > 0 && cnt === 0) {
       return {
@@ -2358,11 +2498,23 @@ function formatDirStat(key, st) {
     if (errCnt > 0) {
       return {
         cls: "warn",
-        text: lang === "en" ? `${cnt} ok · ${errCnt} err` : `${cnt} 正常 · ${errCnt} 失败`,
+        text: lang === "en" ? `${enCnt}/${cnt} ok · ${errCnt} err` : `${enCnt}/${cnt} 启用 · ${errCnt} 失败`,
         title: [
           pathLine,
-          lang === "en" ? `Loaded ${cnt} templates, ${errCnt} failed to read:` : `已加载 ${cnt} 个模板，${errCnt} 个读取失败：`,
+          lang === "en" ? `Loaded ${cnt} templates (${enCnt} active, ${disCnt} disabled), ${errCnt} failed to read:` : `共 ${cnt} 个模板（启用 ${enCnt}、禁用 ${disCnt}），${errCnt} 个读取失败：`,
           ...errFiles,
+        ].filter(Boolean).join("\n"),
+      };
+    }
+    if (cnt > 0 && disCnt > 0) {
+      return {
+        cls: enCnt > 0 ? "ok" : "warn",
+        text: lang === "en" ? `${enCnt} active · ${disCnt} off` : `${enCnt} 启用 · ${disCnt} 禁用`,
+        title: [
+          pathLine,
+          lang === "en"
+            ? `${enCnt} active, ${disCnt} disabled (disabled files are kept and skipped in active matching, but may still be auto-captured as new templates)`
+            : `启用 ${enCnt} 个，禁用 ${disCnt} 个（禁用模板保留文件且不主动比对，但命中条件时仍可自动生成新模板）`,
         ].filter(Boolean).join("\n"),
       };
     }
@@ -2638,7 +2790,14 @@ function localizeInfo(info) {
 
 function renderStamps(stamps) {
   lastStamps = Array.isArray(stamps) ? stamps : [];
-  $("stCount").textContent = lastStamps.length;
+  const totalCnt = lastStamps.length;
+  const disCnt = lastStamps.filter((x) => !!x.disabled).length;
+  const activeCnt = Math.max(0, totalCnt - disCnt);
+  const stCountEl = $("stCount");
+  stCountEl.textContent = disCnt > 0 ? `${activeCnt}/${totalCnt}` : String(totalCnt);
+  stCountEl.title = disCnt > 0
+    ? (lang === "en" ? `${activeCnt} active, ${disCnt} disabled` : `启用 ${activeCnt} 个，禁用 ${disCnt} 个`)
+    : "";
   const g = $("stampsGrid");
   g.innerHTML = "";
   if (!lastStamps.length) {
@@ -2646,15 +2805,32 @@ function renderStamps(stamps) {
     return;
   }
   for (const st of lastStamps) {
+    const isOff = !!st.disabled;
     const modeTxt = st.mode_key ? t("mode_" + st.mode_key) : st.mode_tag;
     const d = document.createElement("div");
-    d.className = "st-item";
-    d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%`;
+    d.className = "st-item" + (isOff ? " disabled" : "");
+    d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%${isOff ? " | " + t("st_off_tip") : ""}`;
     d.innerHTML = `
+      <button class="st-toggle" title="${isOff ? t("btn_enable_stamp") : t("btn_disable_stamp")}">${isOff ? t("st_off_badge") : "⊘"}</button>
       <button class="st-del" title="${t("btn_del_stamp")}">×</button>
       ${st.thumb ? `<img src="${st.thumb}" />` : '<div style="height:50px"></div>'}
       <div class="st-name">${st.name}</div>
       <div class="st-sub">${modeTxt} · ${(st.fill*100).toFixed(1)}%</div>`;
+    d.querySelector(".st-toggle").onclick = async (e) => {
+      e.stopPropagation();
+      const nextDis = !isOff;
+      const r = await apiPost("/api/stamp/toggle", { file: st.file, disabled: nextDis });
+      if (r.ok) {
+        renderStamps(r.stamps);
+        checkDirsStatus(true);
+        const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
+        toast(nextDis
+          ? (lang === "en" ? `Disabled ${st.file} (file kept)${suffix}` : `已禁用 ${st.file}（保留文件，不主动比对）${suffix}`)
+          : (lang === "en" ? `Enabled ${st.file}${suffix}` : `已启用 ${st.file}${suffix}`));
+      } else {
+        toast(r.error || "Toggle failed");
+      }
+    };
     d.querySelector(".st-del").onclick = async (e) => {
       e.stopPropagation();
       const msg = lang === "en" ? `Delete template ${st.file}?` : `确定删除模板 ${st.file}？`;
@@ -3459,6 +3635,10 @@ def make_handler(mgr: BatchManager):
                     self._send_json(HTTPStatus.OK, mgr.upload_stamp(str(body.get("file", "")), str(body.get("data_b64", ""))))
                 elif path == "/api/stamp/delete":
                     self._send_json(HTTPStatus.OK, mgr.delete_stamp(str(body.get("file", ""))))
+                elif path == "/api/stamp/toggle":
+                    raw_dis = body.get("disabled", None)
+                    dis_val: Optional[bool] = None if raw_dis is None else bool(raw_dis)
+                    self._send_json(HTTPStatus.OK, mgr.toggle_stamp_disabled(str(body.get("file", "")), dis_val))
                 elif path == "/api/stamp/discover":
                     self._send_json(HTTPStatus.OK, mgr.start_discover(body))
                 elif path == "/api/launch_fix_gui":

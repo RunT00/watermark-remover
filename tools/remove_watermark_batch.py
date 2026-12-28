@@ -62,7 +62,7 @@ import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -1872,11 +1872,13 @@ def try_save_vlm_stamps(
     stamps_list: List[StampTemplate],
     dup_cc: float = 0.80,
     log_cb=None,
+    ignore_files: Optional[Collection[str]] = None,
 ) -> List[str]:
     """
     Safely extract and save clean VLM-detected watermarks as transparent RGBA templates in stamps/:
       - Quality gate: accepts only flat, high-contrast backgrounds (rejects noisy/textured crops);
-      - Dedup: checks full-template correlation against existing stamps/ (skips if cc >= dup_cc);
+      - Dedup: checks full-template correlation against existing stamps/ (skips if cc >= dup_cc;
+        files in ignore_files such as manually disabled templates are skipped during dedup);
       - Hot-load: appends new StampTemplate to stamps_list for immediate OpenCV matching on subsequent images.
     """
     def _log(msg: str) -> None:
@@ -1915,7 +1917,7 @@ def try_save_vlm_stamps(
         fg_px = int((rgba[:, :, 3] > 35).sum())
         if rgba.shape[0] < 12 or rgba.shape[1] < 16 or fg_px < 40 or not (0.02 <= fill <= 0.55):
             continue
-        dup = ads.match_existing_stamps(rgba, stamps_dir, dup_cc=dup_cc)
+        dup = ads.match_existing_stamps(rgba, stamps_dir, dup_cc=dup_cc, ignore_files=ignore_files)
         if dup is not None:
             continue
         slug = ads.normalize_slug(raw_text) if raw_text else "wm"
