@@ -146,8 +146,6 @@ python tools/fix_missed_gui.py ./output/photo.png --stamp ./stamps/example_stamp
 python tools/fix_missed_gui.py ./input/photo.jpg --save-copy --cleanup telea
 ```
 
-快捷键：工具 `1` 盖章 / `2` 笔刷 / `3` 矩形 / `4` 抓手（盖章模式下右键拖拽可直接涂抹）；滚轮缩放（`Alt+滚轮` 缩放模板，`Shift+滚轮` 调笔刷）；按住 `\` 看原图；`M` 队列模式（`Space` 一次修补）；`Z`/`Y` 撤销/重做；`F` 自动匹配尺寸/角度；`S` 保存、`Enter` 保存并下一张。
-
 ## 断点续跑与常见问题
 
 - **支持断点续跑吗？** 默认支持。只要 `output/` 中已存在对应的成品 PNG（或开启 `--copy-unmatched` 时已存在原样复制文件），重跑时会直接跳过。
