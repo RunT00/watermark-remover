@@ -421,41 +421,167 @@ def build_stamp_from_cluster(cl: CropCluster, thr: float = 0.28) -> Tuple[np.nda
     return rgba, "single-ramp"
 
 
-def full_stamp_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    """Full-template normalized cross-correlation (avoids false 1.0 scores from sub-patch matching)."""
-    ah, aw = a.shape
-    bh, bw = b.shape
+def tight_crop_mask(mask: np.ndarray, thr: float = 0.08, pad: int = 2) -> np.ndarray:
+    """Crop away empty transparent borders so differing VLM box padding doesn't break similarity checks."""
+    if mask.ndim != 2 or mask.size == 0:
+        return mask
+    h, w = mask.shape
+    ys, xs = np.where(mask > thr)
+    if ys.size < 8:
+        ys, xs = np.where(mask > 0.02)
+    if ys.size < 8:
+        return mask
+    y1 = max(0, int(ys.min()) - pad)
+    y2 = min(h, int(ys.max()) + 1 + pad)
+    x1 = max(0, int(xs.min()) - pad)
+    x2 = min(w, int(xs.max()) + 1 + pad)
+    if (y2 - y1) < 6 or (x2 - x1) < 6:
+        return mask
+    return mask[y1:y2, x1:x2]
+
+
+def _cap_mask_side(mask: np.ndarray, max_side: int) -> np.ndarray:
+    h, w = mask.shape[:2]
+    m = max(h, w)
+    if max_side <= 0 or m <= max_side:
+        return mask
+    s = float(max_side) / float(m)
+    nw = max(8, int(round(w * s)))
+    nh = max(8, int(round(h * s)))
+    return cv2.resize(mask, (nw, nh), interpolation=cv2.INTER_AREA)
+
+
+def full_stamp_similarity(a: np.ndarray, b: np.ndarray, fast: bool = False) -> float:
+    """Full-template normalized cross-correlation after tight-cropping empty borders."""
+    ac = tight_crop_mask(a.astype(np.float32, copy=False))
+    bc = tight_crop_mask(b.astype(np.float32, copy=False))
+    max_side = 112 if fast else 220
+    ac = _cap_mask_side(ac, max_side)
+    bc = _cap_mask_side(bc, max_side)
+    ah, aw = ac.shape
+    bh, bw = bc.shape
     if ah < 8 or aw < 8 or bh < 8 or bw < 8:
         return 0.0
-    if abs(aw / float(ah) - bw / float(bh)) > 0.35:
+    ar_a = aw / float(ah)
+    ar_b = bw / float(bh)
+    if max(ar_a, ar_b) / max(min(ar_a, ar_b), 1e-6) > 1.38:
         return 0.0
     sc0 = min(aw / float(bw), ah / float(bh))
-    best = -1.0
-    for fs in (0.94, 0.98, 1.0, 1.02, 1.06):
+    pad_half = 4 if fast else 6
+
+    def _score_scale_angle(fs: float, ang: float) -> float:
         s = sc0 * fs
         nw, nh = max(8, int(round(bw * s))), max(8, int(round(bh * s)))
-        br = cv2.resize(b, (nw, nh), interpolation=cv2.INTER_AREA if s < 1.0 else cv2.INTER_LINEAR)
-        pw, ph = max(aw, nw) + 12, max(ah, nh) + 12
+        br = cv2.resize(bc, (nw, nh), interpolation=cv2.INTER_AREA if s < 1.0 else cv2.INTER_LINEAR)
+        pw, ph = max(aw, nw) + pad_half * 2, max(ah, nh) + pad_half * 2
         ca = np.zeros((ph, pw), dtype=np.float32)
-        ca[(ph - ah) // 2:(ph - ah) // 2 + ah, (pw - aw) // 2:(pw - aw) // 2 + aw] = a
+        ca[(ph - ah) // 2:(ph - ah) // 2 + ah, (pw - aw) // 2:(pw - aw) // 2 + aw] = ac
         cb = np.zeros((ph, pw), dtype=np.float32)
         cb[(ph - nh) // 2:(ph - nh) // 2 + nh, (pw - nw) // 2:(pw - nw) // 2 + nw] = br
         if float(np.std(ca)) < 1e-3 or float(np.std(cb)) < 1e-3:
-            continue
-        ap = np.pad(ca, 6)
-        for ang in (-4.0, -2.0, 0.0, 2.0, 4.0):
-            if abs(ang) > 0.1:
-                M = cv2.getRotationMatrix2D((pw / 2.0, ph / 2.0), ang, 1.0)
-                cbr = cv2.warpAffine(cb, M, (pw, ph), borderValue=0.0)
-            else:
-                cbr = cb
-            if float(np.std(cbr)) < 1e-3:
+            return -1.0
+        ap = np.pad(ca, pad_half)
+        if abs(ang) > 0.1:
+            M = cv2.getRotationMatrix2D((pw / 2.0, ph / 2.0), ang, 1.0)
+            cbr = cv2.warpAffine(cb, M, (pw, ph), borderValue=0.0)
+        else:
+            cbr = cb
+        if float(np.std(cbr)) < 1e-3:
+            return -1.0
+        res = cv2.matchTemplate(ap, cbr, cv2.TM_CCOEFF_NORMED)
+        mx = float(np.max(res))
+        return mx if np.isfinite(mx) else -1.0
+
+    best = _score_scale_angle(1.0, 0.0)
+    if fast and best < 0.45:
+        return max(0.0, best)
+
+    scales = (0.95, 1.0, 1.05) if fast else (0.94, 0.98, 1.0, 1.02, 1.06)
+    angles = (-2.0, 0.0, 2.0) if fast else (-4.0, -2.0, 0.0, 2.0, 4.0)
+    for fs in scales:
+        for ang in angles:
+            if fs == 1.0 and ang == 0.0:
                 continue
-            res = cv2.matchTemplate(ap, cbr, cv2.TM_CCOEFF_NORMED)
-            mx = float(np.max(res))
-            if np.isfinite(mx) and mx > best:
-                best = mx
+            sc = _score_scale_angle(fs, ang)
+            if sc > best:
+                best = sc
     return max(0.0, best)
+
+
+def cluster_similar_stamps(
+    items: Sequence[Tuple[str, np.ndarray]],
+    sim_thr: float = 0.68,
+) -> List[Dict[str, object]]:
+    """Group visually similar watermark masks using union-find over tight-cropped similarity.
+
+    Returns a list of groups (only groups with >= 2 members), each containing:
+      - files: sorted member filenames
+      - max_sim: dict mapping filename -> highest pairwise similarity within the group
+      - group_sim: highest pairwise similarity observed in the group
+    """
+    n = len(items)
+    if n < 2:
+        return []
+    prepared: List[Tuple[str, np.ndarray, float]] = []
+    for name, mask in items:
+        cm = _cap_mask_side(tight_crop_mask(mask.astype(np.float32, copy=False)), 112)
+        h, w = cm.shape[:2]
+        ar = (w / float(h)) if h > 0 else 0.0
+        prepared.append((name, cm, ar))
+
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(x: int, y: int) -> None:
+        rx, ry = _find(x), _find(y)
+        if rx != ry:
+            parent[ry] = rx
+
+    max_sim: Dict[str, float] = {}
+    pair_sims: List[Tuple[int, int, float]] = []
+    for i in range(n):
+        ni, mi, ari = prepared[i]
+        if mi.shape[0] < 8 or mi.shape[1] < 8 or ari <= 0:
+            continue
+        for j in range(i + 1, n):
+            nj, mj, arj = prepared[j]
+            if mj.shape[0] < 8 or mj.shape[1] < 8 or arj <= 0:
+                continue
+            if max(ari, arj) / max(min(ari, arj), 1e-6) > 1.38:
+                continue
+            sc = full_stamp_similarity(mi, mj, fast=True)
+            if sc >= sim_thr:
+                _union(i, j)
+                pair_sims.append((i, j, sc))
+                if sc > max_sim.get(ni, 0.0):
+                    max_sim[ni] = sc
+                if sc > max_sim.get(nj, 0.0):
+                    max_sim[nj] = sc
+
+    buckets: Dict[int, List[int]] = {}
+    for i in range(n):
+        r = _find(i)
+        buckets.setdefault(r, []).append(i)
+
+    groups: List[Dict[str, object]] = []
+    for idxs in buckets.values():
+        if len(idxs) < 2:
+            continue
+        idx_set = set(idxs)
+        g_max = max((sc for i, j, sc in pair_sims if i in idx_set and j in idx_set), default=0.0)
+        files = sorted(prepared[i][0] for i in idxs)
+        groups.append({
+            "files": files,
+            "max_sim": {fn: round(float(max_sim.get(fn, 0.0)), 3) for fn in files},
+            "group_sim": round(float(g_max), 3),
+        })
+    groups.sort(key=lambda g: (-len(g["files"]), -float(g["group_sim"]), g["files"][0]))
+    return groups
 
 
 def match_existing_stamps(

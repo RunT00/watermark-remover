@@ -125,6 +125,7 @@ class BatchManager:
         self._thumb_cache: Dict[str, Tuple[float, bytes]] = {}
         self._stamp_thumb_cache: Dict[str, Tuple[float, str]] = {}
         self._stamp_check_cache: Dict[str, Tuple[float, int, bool, str]] = {}
+        self._stamp_dup_cache: Dict[str, Tuple[Tuple[Tuple[str, float, int], ...], List[Dict[str, object]]]] = {}
         self._pick_lock = threading.Lock()
         self._reprocess_lock = threading.Lock()
         self.lama_box: List[object] = [None]
@@ -828,6 +829,7 @@ class BatchManager:
             self._thumb_cache.clear()
             self._stamp_thumb_cache.clear()
             self._stamp_check_cache.clear()
+            self._stamp_dup_cache.clear()
             self.media_rev += 1
             dirs = {k: str(v) for k, v in self.last_dirs.items()}
             st_dir = self.last_dirs["stamps"]
@@ -877,20 +879,178 @@ class BatchManager:
             if len(self.logs) > 600:
                 self.logs = self.logs[-600:]
 
+    def _pick_dup_keeper(self, files: List[str], meta_by_file: Dict[str, Dict[str, object]]) -> str:
+        def _rank(fn: str) -> Tuple[int, int, float, int, str]:
+            m = meta_by_file.get(fn, {})
+            is_ok = 1 if m.get("mode_key") != "error" else 0
+            is_active = 0 if m.get("disabled") else 1
+            area = min(int(m.get("w", 0)) * int(m.get("h", 0)), 40000)
+            fill = float(m.get("fill", 0.0))
+            fill_score = -abs(fill - 0.16)
+            return (is_ok, is_active, round(fill_score, 3), area, "")
+
+        # Primary: ok > active > balanced fill > reasonable area; tie-break by shorter name then alpha
+        return min(
+            files,
+            key=lambda fn: (
+                -_rank(fn)[0],
+                -_rank(fn)[1],
+                -_rank(fn)[3] // 4000,
+                -_rank(fn)[2],
+                len(fn),
+                fn.lower(),
+            ),
+        )
+
+    def _compute_stamp_dup_groups_raw(
+        self,
+        sdir: Path,
+        file_sig: Tuple[Tuple[str, float, int], ...],
+        loaded_masks: Optional[List[Tuple[str, np.ndarray]]] = None,
+        sim_thr: float = 0.65,
+    ) -> List[Dict[str, object]]:
+        ck = self._stamps_dir_key(sdir)
+        with self.lock:
+            cached = self._stamp_dup_cache.get(ck)
+        if cached is not None and cached[0] == file_sig:
+            return cached[1]
+        if loaded_masks is None:
+            loaded_masks = []
+            for fn, _, _ in file_sig:
+                p = sdir / fn
+                try:
+                    st = rwb.load_stamp_template(p)
+                    loaded_masks.append((fn, st.mask))
+                except Exception:
+                    continue
+        groups_raw = ads.cluster_similar_stamps(loaded_masks, sim_thr=sim_thr)
+        with self.lock:
+            self._stamp_dup_cache[ck] = (file_sig, groups_raw)
+        return groups_raw
+
+    def dedup_stamps(
+        self,
+        action: str = "disable",
+        group_ids: Optional[List[int]] = None,
+        keep_files: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, object]:
+        act = str(action or "disable").strip().lower()
+        if act not in ("disable", "delete"):
+            raise ValueError("action must be 'disable' or 'delete'")
+        with self.lock:
+            sdir = self.last_dirs["stamps"]
+        stamps = self.list_stamps_info(sdir)
+        meta_by_file = {str(it["file"]): it for it in stamps}
+        groups_by_id: Dict[int, List[str]] = {}
+        for it in stamps:
+            gid = int(it.get("dup_group", 0) or 0)
+            if gid > 0:
+                groups_by_id.setdefault(gid, []).append(str(it["file"]))
+
+        target_ids = sorted(groups_by_id.keys())
+        if group_ids is not None:
+            allowed = {int(g) for g in group_ids if isinstance(g, (int, float, str)) and str(g).isdigit()}
+            target_ids = [g for g in target_ids if g in allowed]
+
+        keep_map: Dict[int, str] = {}
+        if isinstance(keep_files, dict):
+            for k, v in keep_files.items():
+                if str(k).isdigit() and isinstance(v, str) and v:
+                    keep_map[int(k)] = v
+
+        kept_list: List[str] = []
+        to_process: List[str] = []
+        for gid in target_ids:
+            members = sorted(groups_by_id.get(gid, []))
+            if len(members) < 2:
+                continue
+            chosen = keep_map.get(gid, "")
+            if chosen not in members:
+                chosen = self._pick_dup_keeper(members, meta_by_file)
+            kept_list.append(chosen)
+            for fn in members:
+                if fn != chosen:
+                    to_process.append(fn)
+
+        # Deduplicate preserving order
+        seen_p: set[str] = set()
+        unique_targets: List[str] = []
+        for fn in to_process:
+            nf = os.path.normcase(fn)
+            if nf not in seen_p:
+                seen_p.add(nf)
+                unique_targets.append(fn)
+
+        affected_files: List[str] = []
+        if act == "disable":
+            target_norm = {os.path.normcase(x) for x in unique_targets}
+            def _mut_dis(cur: set[str]) -> set[str]:
+                out = set(cur)
+                for fn in unique_targets:
+                    if os.path.normcase(fn) not in {os.path.normcase(x) for x in out}:
+                        out.add(fn)
+                return out
+            cur_before, cur_after, config_rev = self._update_disabled_stamps(sdir, _mut_dis)
+            before_norm = {os.path.normcase(x) for x in cur_before}
+            affected_files = [fn for fn in unique_targets if os.path.normcase(fn) not in before_norm]
+            self._append_log(self._tr(
+                f"[模板去重] 已处理 {len(kept_list)} 组，保留 {len(kept_list)} 个，新禁用 {len(affected_files)} 个（文件已保留）",
+                f"[Stamp dedup] Processed {len(kept_list)} group(s), kept {len(kept_list)}, disabled {len(affected_files)} (files kept)",
+            ))
+        else:
+            del_norms: set[str] = set()
+            for fn in unique_targets:
+                p = (sdir / _safe_filename(fn)).resolve()
+                if not rwb.is_inside_dir(p, sdir) or not p.is_file():
+                    continue
+                p.unlink()
+                self._stamp_thumb_cache.pop(str(p), None)
+                self._stamp_check_cache.pop(str(p), None)
+                affected_files.append(p.name)
+                del_norms.add(os.path.normcase(p.name))
+            with self.lock:
+                self._stamp_dup_cache.pop(self._stamps_dir_key(sdir), None)
+            _, _, config_rev = self._update_disabled_stamps(
+                sdir,
+                lambda cur: {x for x in cur if os.path.normcase(x) not in del_norms},
+            )
+            self._append_log(self._tr(
+                f"[模板去重] 已处理 {len(kept_list)} 组，保留 {len(kept_list)} 个，已删除 {len(affected_files)} 个重复文件",
+                f"[Stamp dedup] Processed {len(kept_list)} group(s), kept {len(kept_list)}, deleted {len(affected_files)} duplicate file(s)",
+            ))
+
+        with self.lock:
+            busy = bool(self.running or self.discover_running)
+        return {
+            "ok": True,
+            "action": act,
+            "groups_processed": len(kept_list),
+            "kept": kept_list,
+            "affected": affected_files,
+            "busy": busy,
+            "config_rev": config_rev,
+            "stamps": self.list_stamps_info(sdir),
+        }
+
     def list_stamps_info(self, stamps_dir: Optional[Path] = None) -> List[Dict[str, object]]:
         sdir = stamps_dir or self.last_dirs["stamps"]
         items: List[Dict[str, object]] = []
         if not sdir.is_dir():
             return items
         disabled_norm = {os.path.normcase(x) for x in self._get_disabled_stamps_set(sdir)}
+        file_sig_list: List[Tuple[str, float, int]] = []
+        loaded_masks: List[Tuple[str, np.ndarray]] = []
         for p in sorted(sdir.iterdir()):
             if not p.is_file() or p.suffix.lower() not in rwb.IMAGE_EXTS:
                 continue
             is_disabled = os.path.normcase(p.name) in disabled_norm
             try:
-                mtime = p.stat().st_mtime
+                st_stat = p.stat()
+                mtime = st_stat.st_mtime
+                file_sig_list.append((p.name, mtime, st_stat.st_size))
                 ck = str(p.resolve())
                 st = rwb.load_stamp_template(p)
+                loaded_masks.append((p.name, st.mask))
                 if ck not in self._stamp_thumb_cache or self._stamp_thumb_cache[ck][0] != mtime:
                     m = st.mask
                     h, w = m.shape
@@ -918,6 +1078,11 @@ class BatchManager:
                     "desc": st.desc,
                     "disabled": is_disabled,
                     "mtime": round(mtime, 3),
+                    "dup_group": 0,
+                    "dup_count": 1,
+                    "dup_score": 0.0,
+                    "dup_members": [],
+                    "dup_recommended": False,
                     "thumb": self._stamp_thumb_cache[ck][1],
                 })
             except Exception as e:
@@ -936,8 +1101,30 @@ class BatchManager:
                     "desc": str(e),
                     "disabled": is_disabled,
                     "mtime": err_mtime,
+                    "dup_group": 0,
+                    "dup_count": 1,
+                    "dup_score": 0.0,
+                    "dup_members": [],
+                    "dup_recommended": False,
                     "thumb": "",
                 })
+        # Annotate duplicate clusters (cached by directory file signature)
+        if len(items) >= 2 and file_sig_list:
+            groups_raw = self._compute_stamp_dup_groups_raw(sdir, tuple(file_sig_list), loaded_masks=loaded_masks)
+            meta_by_file = {str(it["file"]): it for it in items}
+            for gid, grp in enumerate(groups_raw, 1):
+                files = [str(f) for f in grp.get("files", []) if str(f) in meta_by_file]
+                if len(files) < 2:
+                    continue
+                max_sim_map = grp.get("max_sim", {}) if isinstance(grp.get("max_sim"), dict) else {}
+                keeper = self._pick_dup_keeper(files, meta_by_file)
+                for fn in files:
+                    it = meta_by_file[fn]
+                    it["dup_group"] = gid
+                    it["dup_count"] = len(files)
+                    it["dup_score"] = round(float(max_sim_map.get(fn, 0.0)), 3)
+                    it["dup_members"] = list(files)
+                    it["dup_recommended"] = (fn == keeper)
         return items
 
     def get_init(self) -> Dict[str, object]:
@@ -2555,7 +2742,54 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .st-item.disabled img { filter: grayscale(1); opacity: .42; }
   .st-item.disabled .st-name { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(139,150,173,.48); }
   .st-item.disabled .st-sub { opacity: .7; }
+  .st-img-wrap { position: relative; width: 100%; height: 50px; display: flex; align-items: center; justify-content: center; background: #080a0e; border-radius: 5px; overflow: hidden; }
   .st-item img { display: block; width: 100%; max-width: 100%; height: 50px; object-fit: contain; background: #080a0e; border-radius: 5px; }
+  .st-dup-badge {
+    position: absolute; bottom: 3px; right: 3px; z-index: 2;
+    font-size: 9.5px; font-weight: 700; line-height: 1; padding: 2px 5px;
+    border-radius: 4px; border: 1px solid currentColor;
+    background: rgba(12, 15, 20, .86); cursor: pointer; white-space: nowrap;
+  }
+  .st-dup-badge:hover { filter: brightness(1.18); }
+  .stamps-dup-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    flex-wrap: wrap; font-size: 11px; padding: 5px 8px;
+    border-radius: 7px; border: 1px solid rgba(245, 158, 11, .35);
+    background: rgba(245, 158, 11, .08); color: #fcd34d;
+  }
+  .stamps-dup-bar .btn.sm { padding: 2px 8px; font-size: 11px; }
+  .btn.chip-active { background: rgba(79, 124, 255, .28); border-color: var(--accent); color: #dbeafe; }
+  .dup-modal-panel {
+    width: min(860px, 94vw); max-height: 86vh; margin: auto;
+    background: var(--surface); border: 1px solid var(--border-hi); border-radius: 12px;
+    display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 18px 50px rgba(0,0,0,.6);
+  }
+  .dup-modal-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+  }
+  .dup-modal-body {
+    flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .dup-group-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .dup-group-card.focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .2); }
+  .dup-group-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .dup-members-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; }
+  .dup-member {
+    display: flex; flex-direction: column; gap: 5px; padding: 7px; border-radius: 8px;
+    background: var(--bg); border: 1px solid var(--border); cursor: pointer; transition: .12s; min-width: 0;
+  }
+  .dup-member:hover { border-color: var(--border-hi); }
+  .dup-member.keep { border-color: var(--ok); background: rgba(34, 197, 94, .07); }
+  .dup-member img { width: 100%; height: 64px; object-fit: contain; background: #07090d; border-radius: 5px; }
+  .dup-member-row { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; font-weight: 600; }
+  .dup-member-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dup-member-sub { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dup-tag { font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(34, 197, 94, .2); color: #86efac; flex-shrink: 0; }
+  .dup-tag.off { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
   .st-item .st-name { font-size: 11px; font-weight: 600; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .st-item .st-sub { font-size: 10px; color: var(--muted); width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .st-toggle {
@@ -2783,9 +3017,17 @@ BATCH_HTML = r"""<!DOCTYPE html>
               <option value="mtime_asc" data-i18n="st_sort_mtime_asc">Oldest</option>
               <option value="active_first" data-i18n="st_sort_active_first">Active first</option>
               <option value="disabled_first" data-i18n="st_sort_disabled_first">Disabled first</option>
+              <option value="group" data-i18n="st_sort_group">Dup group</option>
             </select>
             <button type="button" class="btn sm" id="btnEnableAllStamps" data-i18n="btn_enable_all" data-i18n-title="btn_enable_all_tip" title="Enable all templates">Enable All</button>
             <button type="button" class="btn sm" id="btnDisableAllStamps" data-i18n="btn_disable_all" data-i18n-title="btn_disable_all_tip" title="Disable all templates without deleting files">Disable All</button>
+          </span>
+        </div>
+        <div class="stamps-dup-bar" id="stampsDupBar" style="display:none">
+          <span id="stampsDupInfo"></span>
+          <span class="stamps-bulk-actions">
+            <button type="button" class="btn sm" id="btnFilterDupStamps" data-i18n="btn_dup_filter">Dup only</button>
+            <button type="button" class="btn sm" id="btnOpenDupModal" data-i18n="btn_dup_manage">Deduplicate</button>
           </span>
         </div>
         <div class="stamps-grid" id="stampsGrid"></div>
@@ -2953,6 +3195,19 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <button class="m-nav-btn next" id="mNext" data-i18n-title="btn_next_tip" title="Next (→)">›</button>
   </div>
 </div>
+<div class="modal" id="dupModal">
+  <div class="dup-modal-panel" id="dupModalPanel">
+    <div class="dup-modal-head">
+      <b data-i18n="dup_modal_title">Duplicate Template Groups</b>
+      <span class="pill" id="dupModalSummary">-</span>
+      <div class="spacer"></div>
+      <button type="button" class="btn sm" id="btnDupDisableAll" data-i18n="btn_dup_disable_all">Disable Extras</button>
+      <button type="button" class="btn sm danger" id="btnDupDeleteAll" data-i18n="btn_dup_delete_all">Delete Extras</button>
+      <button type="button" class="btn sm" id="btnDupClose" data-i18n="btn_close">Close (Esc)</button>
+    </div>
+    <div class="dup-modal-body" id="dupModalBody"></div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -3007,6 +3262,13 @@ const I18N = {
     st_sort_fill_desc: "占比 高→低", st_sort_fill_asc: "占比 低→高",
     st_sort_mtime_desc: "最新优先", st_sort_mtime_asc: "最早优先",
     st_sort_active_first: "启用优先", st_sort_disabled_first: "禁用优先",
+    st_sort_group: "重复组聚合",
+    btn_dup_filter: "仅看重复", btn_dup_manage: "整理重复",
+    dup_modal_title: "疑似重复水印分组",
+    btn_dup_disable_all: "全部保留选中并禁用其余", btn_dup_delete_all: "全部保留选中并删除其余",
+    btn_dup_disable_grp: "禁用其余", btn_dup_delete_grp: "删除其余",
+    dup_keep_badge: "推荐", dup_empty: "未检测到疑似重复的水印模板。",
+    dup_badge_tip: "点击查看同组重复模板并一键整理",
     st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
     resizer_tip: "左右拖拽调整侧边栏宽度（双击恢复默认）",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
@@ -3066,6 +3328,13 @@ const I18N = {
     st_sort_fill_desc: "Fill % ↓", st_sort_fill_asc: "Fill % ↑",
     st_sort_mtime_desc: "Newest", st_sort_mtime_asc: "Oldest",
     st_sort_active_first: "Active first", st_sort_disabled_first: "Disabled first",
+    st_sort_group: "Dup group",
+    btn_dup_filter: "Dup only", btn_dup_manage: "Deduplicate",
+    dup_modal_title: "Duplicate Template Groups",
+    btn_dup_disable_all: "Keep Selected & Disable Extras", btn_dup_delete_all: "Keep Selected & Delete Extras",
+    btn_dup_disable_grp: "Disable Extras", btn_dup_delete_grp: "Delete Extras",
+    dup_keep_badge: "Best", dup_empty: "No duplicate watermark templates detected.",
+    dup_badge_tip: "Click to compare this duplicate group and deduplicate",
     st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
     resizer_tip: "Drag to resize sidebar (double-click to reset)",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
@@ -3093,6 +3362,9 @@ let lastDiscoverSeq = 0;
 let lastStampsSeq = 0;
 let lastConfigRev = 0;
 let stampActionChain = Promise.resolve();
+let dupFilterOnly = false;
+const dupKeepSelection = {};
+const DUP_COLORS = ["#f59e0b", "#38bdf8", "#a78bfa", "#34d399", "#fb7185", "#facc15", "#60a5fa", "#c084fc"];
 let mediaRev = 1;
 let fixLoaded = false;
 let lastStamps = [];
@@ -3531,6 +3803,32 @@ function enqueueStampMutation(fn) {
   return next;
 }
 
+function getDupGroups(stamps) {
+  const map = new Map();
+  for (const st of (Array.isArray(stamps) ? stamps : [])) {
+    const gid = Number(st.dup_group || 0);
+    if (gid <= 0) continue;
+    if (!map.has(gid)) map.set(gid, []);
+    map.get(gid).push(st);
+  }
+  const out = [];
+  for (const [gid, members] of [...map.entries()].sort((a, b) => a[0] - b[0])) {
+    if (members.length < 2) continue;
+    members.sort((a, b) =>
+      (Number(!!b.dup_recommended) - Number(!!a.dup_recommended)) ||
+      (Number(!!a.disabled) - Number(!!b.disabled)) ||
+      String(a.name || a.file).localeCompare(String(b.name || b.file), undefined, { numeric: true, sensitivity: "base" })
+    );
+    const rec = members.find((m) => !!m.dup_recommended) || members[0];
+    if (!dupKeepSelection[gid] || !members.some((m) => m.file === dupKeepSelection[gid])) {
+      dupKeepSelection[gid] = rec.file;
+    }
+    const maxSim = Math.max(...members.map((m) => Number(m.dup_score || 0)));
+    out.push({ id: gid, members, keeper: dupKeepSelection[gid], maxSim });
+  }
+  return out;
+}
+
 function sortStampsList(stamps) {
   const mode = ($("stampsSort") && $("stampsSort").value) || "name_asc";
   const cmpName = (a, b) => String(a.name || a.file || "").localeCompare(
@@ -3553,6 +3851,11 @@ function sortStampsList(stamps) {
         return (Number(!!a.disabled) - Number(!!b.disabled)) || cmpName(a, b);
       case "disabled_first":
         return (Number(!!b.disabled) - Number(!!a.disabled)) || cmpName(a, b);
+      case "group": {
+        const ga = Number(a.dup_group || 0) || 1e9;
+        const gb = Number(b.dup_group || 0) || 1e9;
+        return (ga - gb) || (Number(!!b.dup_recommended) - Number(!!a.dup_recommended)) || cmpName(a, b);
+      }
       case "name_asc":
       default:
         return cmpName(a, b);
@@ -3561,11 +3864,18 @@ function sortStampsList(stamps) {
   return out;
 }
 
+function dupColor(gid) {
+  return DUP_COLORS[(Math.max(1, Number(gid || 1)) - 1) % DUP_COLORS.length];
+}
+
 function renderStamps(stamps) {
   lastStamps = Array.isArray(stamps) ? stamps : [];
   const totalCnt = lastStamps.length;
   const disCnt = lastStamps.filter((x) => !!x.disabled).length;
   const activeCnt = Math.max(0, totalCnt - disCnt);
+  const dupGroups = getDupGroups(lastStamps);
+  const dupFileCnt = dupGroups.reduce((acc, g) => acc + g.members.length, 0);
+  if (!dupGroups.length) dupFilterOnly = false;
   const stCountEl = $("stCount");
   stCountEl.textContent = disCnt > 0 ? `${activeCnt}/${totalCnt}` : String(totalCnt);
   stCountEl.title = disCnt > 0
@@ -3584,24 +3894,63 @@ function renderStamps(stamps) {
     if (btnEn) btnEn.style.display = disCnt > 0 ? "" : "none";
     if (btnDis) btnDis.style.display = activeCnt > 0 ? "" : "none";
   }
+  const dupBar = $("stampsDupBar");
+  if (dupBar) {
+    dupBar.style.display = dupGroups.length > 0 ? "flex" : "none";
+    const dupInfo = $("stampsDupInfo");
+    if (dupInfo) {
+      dupInfo.textContent = lang === "en"
+        ? `${dupGroups.length} dup group${dupGroups.length === 1 ? "" : "s"} (${dupFileCnt})`
+        : `疑似重复 ${dupGroups.length} 组 (${dupFileCnt} 个)`;
+    }
+    const btnF = $("btnFilterDupStamps");
+    if (btnF) btnF.classList.toggle("chip-active", dupFilterOnly);
+  }
+  if ($("dupModal") && $("dupModal").classList.contains("show")) {
+    renderDupModal(0);
+  }
   const g = $("stampsGrid");
   g.innerHTML = "";
   if (!lastStamps.length) {
     g.innerHTML = `<div class="empty-mini">${t("stamps_empty")}</div>`;
     return;
   }
-  for (const st of sortStampsList(lastStamps)) {
+  const visibleStamps = dupFilterOnly
+    ? lastStamps.filter((x) => Number(x.dup_group || 0) > 0)
+    : lastStamps;
+  for (const st of sortStampsList(visibleStamps)) {
     const isOff = !!st.disabled;
+    const gid = Number(st.dup_group || 0);
+    const gColor = gid > 0 ? dupColor(gid) : "";
     const modeTxt = st.mode_key ? t("mode_" + st.mode_key) : st.mode_tag;
     const d = document.createElement("div");
     d.className = "st-item" + (isOff ? " disabled" : "");
-    d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%${isOff ? " | " + t("st_off_tip") : ""}`;
+    if (gid > 0) d.style.borderColor = isOff ? gColor : `${gColor}88`;
+    const dupTip = gid > 0
+      ? (lang === "en"
+        ? ` | Group G${gid} (×${st.dup_count}, sim ${Math.round(Number(st.dup_score || 0) * 100)}%)`
+        : ` | 疑似重复组 G${gid}（共 ${st.dup_count} 个，最高相似度 ${Math.round(Number(st.dup_score || 0) * 100)}%）`)
+      : "";
+    d.title = `${st.desc} | ${st.w}x${st.h} | ${(st.fill*100).toFixed(1)}%${isOff ? " | " + t("st_off_tip") : ""}${dupTip}`;
+    const dupBadgeHtml = gid > 0
+      ? `<button type="button" class="st-dup-badge" style="color:${gColor}" title="${t("dup_badge_tip")}">G${gid} ×${st.dup_count}</button>`
+      : "";
     d.innerHTML = `
       <button class="st-toggle" title="${isOff ? t("btn_enable_stamp") : t("btn_disable_stamp")}">${isOff ? t("st_off_badge") : "⊘"}</button>
       <button class="st-del" title="${t("btn_del_stamp")}">×</button>
-      ${st.thumb ? `<img src="${st.thumb}" />` : '<div style="height:50px"></div>'}
+      <div class="st-img-wrap">
+        ${st.thumb ? `<img src="${st.thumb}" />` : ''}
+        ${dupBadgeHtml}
+      </div>
       <div class="st-name">${st.name}</div>
       <div class="st-sub">${modeTxt} · ${(st.fill*100).toFixed(1)}%</div>`;
+    const db = d.querySelector(".st-dup-badge");
+    if (db) {
+      db.onclick = (e) => {
+        e.stopPropagation();
+        openDupModal(gid);
+      };
+    }
     d.querySelector(".st-toggle").onclick = (e) => {
       e.stopPropagation();
       const btn = e.currentTarget;
@@ -4075,6 +4424,10 @@ document.querySelectorAll("[data-view]").forEach((b) => {
 $("mPrev").onclick = (e) => { e.stopPropagation(); if (modalIdx > 0) openModal(modalIdx - 1); };
 $("mNext").onclick = (e) => { e.stopPropagation(); if (modalIdx + 1 < filteredResults.length) openModal(modalIdx + 1); };
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("dupModal") && $("dupModal").classList.contains("show")) {
+    closeDupModal();
+    return;
+  }
   if (!$("modal").classList.contains("show")) return;
   if (e.key === "Escape") closeModal();
   if (e.key === "ArrowLeft" && modalIdx > 0) openModal(modalIdx - 1);
@@ -4124,6 +4477,124 @@ async function toggleAllStamps(disabled) {
 if ($("btnEnableAllStamps")) $("btnEnableAllStamps").onclick = () => toggleAllStamps(false);
 if ($("btnDisableAllStamps")) $("btnDisableAllStamps").onclick = () => toggleAllStamps(true);
 if ($("stampsSort")) $("stampsSort").addEventListener("change", () => renderStamps(lastStamps));
+if ($("btnFilterDupStamps")) {
+  $("btnFilterDupStamps").onclick = () => {
+    dupFilterOnly = !dupFilterOnly;
+    renderStamps(lastStamps);
+  };
+}
+
+function openDupModal(focusGid = 0) {
+  $("dupModal").classList.add("show");
+  renderDupModal(focusGid);
+}
+function closeDupModal() {
+  $("dupModal").classList.remove("show");
+}
+function renderDupModal(focusGid = 0) {
+  const groups = getDupGroups(lastStamps);
+  const body = $("dupModalBody");
+  const totalFiles = groups.reduce((acc, g) => acc + g.members.length, 0);
+  const extras = Math.max(0, totalFiles - groups.length);
+  $("dupModalSummary").textContent = lang === "en"
+    ? `${groups.length} group(s) · ${extras} extra`
+    : `${groups.length} 组 · ${extras} 个重复项`;
+  $("btnDupDisableAll").disabled = !groups.length;
+  $("btnDupDeleteAll").disabled = !groups.length;
+  body.innerHTML = "";
+  if (!groups.length) {
+    body.innerHTML = `<div class="empty-mini" style="padding:28px">${t("dup_empty")}</div>`;
+    return;
+  }
+  let focusEl = null;
+  for (const grp of groups) {
+    const gc = dupColor(grp.id);
+    const card = document.createElement("div");
+    card.className = "dup-group-card" + (focusGid === grp.id ? " focus" : "");
+    card.style.borderLeft = `3px solid ${gc}`;
+    const head = document.createElement("div");
+    head.className = "dup-group-head";
+    head.innerHTML = `
+      <b style="color:${gc}">G${grp.id}</b>
+      <span class="pill">${grp.members.length} ${lang === "en" ? "stamps" : "个模板"}</span>
+      <span class="pill">${lang === "en" ? "max sim" : "最高相似"} ${Math.round(grp.maxSim * 100)}%</span>
+      <div class="spacer"></div>
+      <button type="button" class="btn sm btn-grp-dis">${t("btn_dup_disable_grp")}</button>
+      <button type="button" class="btn sm danger btn-grp-del">${t("btn_dup_delete_grp")}</button>`;
+    head.querySelector(".btn-grp-dis").onclick = () => runDupAction("disable", [grp.id]);
+    head.querySelector(".btn-grp-del").onclick = () => runDupAction("delete", [grp.id]);
+    card.appendChild(head);
+
+    const grid = document.createElement("div");
+    grid.className = "dup-members-grid";
+    for (const m of grp.members) {
+      const isKeep = dupKeepSelection[grp.id] === m.file;
+      const el = document.createElement("label");
+      el.className = "dup-member" + (isKeep ? " keep" : "");
+      el.innerHTML = `
+        ${m.thumb ? `<img src="${m.thumb}" />` : '<div style="height:64px"></div>'}
+        <div class="dup-member-row">
+          <input type="radio" name="dup_keep_${grp.id}" value="${m.file}" ${isKeep ? "checked" : ""} />
+          <span title="${m.file}">${m.name}</span>
+          ${m.dup_recommended ? `<span class="dup-tag">${t("dup_keep_badge")}</span>` : ""}
+          ${m.disabled ? `<span class="dup-tag off">${t("st_off_badge")}</span>` : ""}
+        </div>
+        <div class="dup-member-sub">${m.w}×${m.h} · ${(Number(m.fill || 0) * 100).toFixed(1)}% · ${lang === "en" ? "sim" : "相似"} ${Math.round(Number(m.dup_score || 0) * 100)}%</div>`;
+      el.querySelector("input").onchange = () => {
+        dupKeepSelection[grp.id] = m.file;
+        renderDupModal(0);
+      };
+      grid.appendChild(el);
+    }
+    card.appendChild(grid);
+    body.appendChild(card);
+    if (focusGid === grp.id) focusEl = card;
+  }
+  if (focusEl) focusEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+async function runDupAction(action, groupIds = null) {
+  const groups = getDupGroups(lastStamps);
+  const targetGroups = groupIds ? groups.filter((g) => groupIds.includes(g.id)) : groups;
+  if (!targetGroups.length) return;
+  const extraCnt = targetGroups.reduce((acc, g) => acc + Math.max(0, g.members.length - 1), 0);
+  if (action === "delete") {
+    const msg = lang === "en"
+      ? `Delete ${extraCnt} duplicate template file(s) across ${targetGroups.length} group(s)?\n\nThe selected keeper in each group will be kept.`
+      : `确定删除 ${targetGroups.length} 组中的 ${extraCnt} 个重复模板文件吗？\n\n每组选中的保留项不会被删除。`;
+    if (!confirm(msg)) return;
+  }
+  const keepFiles = {};
+  for (const g of targetGroups) {
+    if (dupKeepSelection[g.id]) keepFiles[String(g.id)] = dupKeepSelection[g.id];
+  }
+  return enqueueStampMutation(async () => {
+    try {
+      const r = await apiPost("/api/stamp/dedup", {
+        action,
+        group_ids: groupIds,
+        keep_files: keepFiles,
+      });
+      if (!r.ok) { toast(r.error || "Dedup failed"); return; }
+      applyStampsPayload(r);
+      checkDirsStatus(true);
+      const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
+      const nAff = (r.affected || []).length;
+      toast(action === "delete"
+        ? (lang === "en" ? `Deleted ${nAff} duplicate(s), kept ${r.groups_processed}` : `已删除 ${nAff} 个重复模板，保留 ${r.groups_processed} 个`)
+        : (lang === "en" ? `Disabled ${nAff} duplicate(s) (files kept)${suffix}` : `已禁用 ${nAff} 个重复模板（文件保留）${suffix}`));
+      if (!getDupGroups(lastStamps).length) closeDupModal();
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+}
+
+if ($("btnOpenDupModal")) $("btnOpenDupModal").onclick = () => openDupModal(0);
+if ($("btnDupClose")) $("btnDupClose").onclick = closeDupModal;
+if ($("dupModal")) $("dupModal").onclick = (e) => { if (e.target === $("dupModal")) closeDupModal(); };
+if ($("btnDupDisableAll")) $("btnDupDisableAll").onclick = () => runDupAction("disable", null);
+if ($("btnDupDeleteAll")) $("btnDupDeleteAll").onclick = () => runDupAction("delete", null);
 
 $("btnDiscoverStart").onclick = async () => {
   const vo = getVlmOpts();
@@ -4617,6 +5088,12 @@ def make_handler(mgr: BatchManager):
                     self._send_json(HTTPStatus.OK, mgr.toggle_stamp_disabled(str(body.get("file", "")), dis_val))
                 elif path == "/api/stamp/toggle_all":
                     self._send_json(HTTPStatus.OK, mgr.toggle_all_stamps_disabled(bool(body.get("disabled", True))))
+                elif path == "/api/stamp/dedup":
+                    self._send_json(HTTPStatus.OK, mgr.dedup_stamps(
+                        action=str(body.get("action", "disable")),
+                        group_ids=body.get("group_ids") if isinstance(body.get("group_ids"), list) else None,
+                        keep_files=body.get("keep_files") if isinstance(body.get("keep_files"), dict) else None,
+                    ))
                 elif path == "/api/stamp/discover":
                     self._send_json(HTTPStatus.OK, mgr.start_discover(body))
                 elif path == "/api/launch_fix_gui":
