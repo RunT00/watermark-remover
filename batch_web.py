@@ -128,6 +128,7 @@ class BatchManager:
         self._stamp_dup_cache: Dict[str, Tuple[Tuple[Tuple[str, float, int], ...], List[Dict[str, object]]]] = {}
         self._pick_lock = threading.Lock()
         self._reprocess_lock = threading.Lock()
+        self._fix_init_lock = threading.Lock()
         self.lama_box: List[object] = [None]
         self.fix_wb: Optional[fg.WorkbenchState] = None
         self.media_rev = 1
@@ -372,26 +373,35 @@ class BatchManager:
         return images, stamps, out_dir, st_dir
 
     def ensure_fix_wb(self, reload: bool = False, preferred_name: Optional[str] = None) -> fg.WorkbenchState:
-        with self.lock:
-            if self.fix_wb is None:
-                images, stamps, out_dir, st_dir = self._load_fix_assets()
+        with self._fix_init_lock:
+            with self.lock:
+                existing = self.fix_wb
                 dbg_dir = self.last_dirs["debug"]
-                self.fix_wb = fg.WorkbenchState(
+                fix_args = self._build_fix_args()
+            if existing is None:
+                # Load assets and initial image outside self.lock so Batch tab polling stays responsive
+                images, stamps, out_dir, st_dir = self._load_fix_assets()
+                wb = fg.WorkbenchState(
                     images=images,
                     stamps=stamps,
-                    args=self._build_fix_args(),
+                    args=fix_args,
                     save_copy=False,
                     out_override=None,
                     base_input_dir=out_dir if out_dir.is_dir() else None,
                     shared_lama_box=self.lama_box,
                     stamps_dir=st_dir,
                     unmatched_file=dbg_dir / "_unmatched.txt",
+                    preferred_name=preferred_name,
                 )
-                return self.fix_wb
-            wb = self.fix_wb
+                with self.lock:
+                    if self.fix_wb is None:
+                        self.fix_wb = wb
+                    return self.fix_wb
+            wb = existing
         if reload:
             images, stamps, out_dir, _ = self._load_fix_assets()
-            dbg_dir = self.last_dirs["debug"]
+            with self.lock:
+                dbg_dir = self.last_dirs["debug"]
             wb.reload_files(
                 images,
                 stamps,
@@ -3751,12 +3761,11 @@ function switchMainTab(name, openRel = "") {
     const fr = $("fixFrame");
     if (!fixLoaded) {
       fixLoaded = true;
-      fr.src = "/fix/";
+      fr.src = openRel ? `/fix/?open=${encodeURIComponent(openRel)}` : "/fix/";
       fr.addEventListener("load", () => {
         setTimeout(() => {
           fr.contentWindow.postMessage({ type: "fix_set_lang", lang }, "*");
-          if (openRel) fr.contentWindow.postMessage({ type: "fix_open_rel", rel: openRel }, "*");
-        }, 220);
+        }, 120);
       }, { once: true });
     } else {
       fr.contentWindow.postMessage({ type: "fix_set_lang", lang }, "*");
@@ -5165,7 +5174,8 @@ def make_handler(mgr: BatchManager):
                 return
             if parsed.path.startswith("/fix/"):
                 sub_path = parsed.path[4:]  # keep leading /
-                wb = mgr.ensure_fix_wb(reload=False)
+                open_pref = (qs.get("open", [""])[0] or "").strip() or None
+                wb = mgr.ensure_fix_wb(reload=False, preferred_name=open_pref)
                 def _sb(code: int, data: bytes, ctype: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
                     try:
                         self.send_response(code)

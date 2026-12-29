@@ -106,6 +106,14 @@ def encode_png(img: np.ndarray) -> bytes:
     return buf.tobytes()
 
 
+def encode_png_fast(img: np.ndarray) -> bytes:
+    """Fast lossless PNG encoding (compression level 1) for local HTTP canvas previews."""
+    ok, buf = cv2.imencode(".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    if not ok:
+        raise RuntimeError("PNG encode failed")
+    return buf.tobytes()
+
+
 def decode_mask_png(data: bytes, target_shape: Tuple[int, int]) -> np.ndarray:
     arr = np.frombuffer(data, dtype=np.uint8)
     m = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
@@ -652,6 +660,7 @@ class WorkbenchState:
         shared_lama_box: Optional[List[object]] = None,
         stamps_dir: Optional[Path] = None,
         unmatched_file: Optional[Path] = None,
+        preferred_name: Optional[str] = None,
     ):
         self.images = images
         self.stamps = stamps
@@ -677,8 +686,9 @@ class WorkbenchState:
         self.dirty_set: set[int] = set()
         self.saved_set: set[int] = set()
         self.version = 0
-        self._curr_png_cache: Tuple[int, bytes] = (-1, b"")
-        self._orig_png_cache: Tuple[int, bytes] = (-1, b"")
+        self._curr_png_cache: Tuple[int, bytes, str] = (-1, b"", "image/png")
+        self._orig_png_cache: Tuple[int, bytes, str] = (-1, b"", "image/png")
+        self._curr_matches_orig = True
         self._mask_cache: Dict[Tuple[int, float, float, int, bool], Tuple[bytes, int, int]] = {}
         self._stamp_thumb_cache: Dict[int, str] = {}
         self._thumb_cache: Dict[int, bytes] = {}
@@ -687,7 +697,8 @@ class WorkbenchState:
         self.shutdown_event = threading.Event()
 
         if self.images:
-            self._load_image_locked(0)
+            init_idx = self._find_image_idx_locked(preferred_name) if preferred_name else 0
+            self._load_image_locked(init_idx)
 
     def _load_unmatched_locked(self) -> None:
         self.unmatched_set.clear()
@@ -736,21 +747,26 @@ class WorkbenchState:
                 self.undo_stack.clear()
                 self.redo_stack.clear()
                 self.version += 1
-                self._curr_png_cache = (-1, b"")
-                self._orig_png_cache = (-1, b"")
+                self._curr_png_cache = (-1, b"", "image/png")
+                self._orig_png_cache = (-1, b"", "image/png")
+                self._curr_matches_orig = True
                 return
-            target_idx = 0
-            if cur_name:
-                cn_norm = cur_name.replace("\\", "/")
-                cn_stem = Path(cn_norm).stem
-                for i, p in enumerate(self.images):
-                    rn = self._rel_name(p)
-                    if rn == cn_norm or p.name == cn_norm:
-                        target_idx = i
-                        break
-                    if p.stem == cn_stem and target_idx == 0:
-                        target_idx = i
+            target_idx = self._find_image_idx_locked(cur_name)
             self._load_image_locked(target_idx)
+
+    def _find_image_idx_locked(self, target_name: Optional[str]) -> int:
+        if not target_name or not self.images:
+            return 0
+        cn_norm = target_name.replace("\\", "/")
+        cn_stem = Path(cn_norm).stem
+        stem_fallback = 0
+        for i, p in enumerate(self.images):
+            rn = self._rel_name(p)
+            if rn == cn_norm or p.name == cn_norm:
+                return i
+            if p.stem == cn_stem and stem_fallback == 0:
+                stem_fallback = i
+        return stem_fallback
 
     def _rel_name(self, p: Path) -> str:
         if self.base_input_dir is not None:
@@ -788,8 +804,9 @@ class WorkbenchState:
         self.undo_stack.clear()
         self.redo_stack.clear()
         self.version += 1
-        self._curr_png_cache = (-1, b"")
-        self._orig_png_cache = (-1, b"")
+        self._curr_png_cache = (-1, b"", "image/png")
+        self._orig_png_cache = (-1, b"", "image/png")
+        self._curr_matches_orig = True
         print(f"[{idx + 1}/{len(self.images)}] Open: {p} ({img.shape[1]}x{img.shape[0]})")
 
     def _stamp_thumb_b64(self, idx: int) -> str:
@@ -935,32 +952,96 @@ class WorkbenchState:
             "backend": self.last_backend,
         }
 
-    def get_curr_png(self) -> bytes:
+    def _raw_image_bytes(self, p: Path) -> Optional[Tuple[bytes, str]]:
+        ext = p.suffix.lower()
+        if ext == ".png":
+            ctype = "image/png"
+        elif ext in {".jpg", ".jpeg"}:
+            ctype = "image/jpeg"
+        else:
+            return None
+        try:
+            if p.is_file():
+                return p.read_bytes(), ctype
+        except OSError:
+            return None
+        return None
+
+    def get_curr_image(self) -> Tuple[bytes, str]:
         with self.lock:
-            if self._curr_png_cache[0] != self.version:
-                self._curr_png_cache = (self.version, encode_png(self.curr_img))
-            return self._curr_png_cache[1]
+            if self._curr_png_cache[0] == self.version and self._curr_png_cache[1]:
+                return self._curr_png_cache[1], self._curr_png_cache[2]
+            ver = self.version
+            idx = self.img_idx
+            matches_orig = self._curr_matches_orig
+            can_read_disk = bool(matches_orig and self.images and 0 <= idx < len(self.images) and idx not in self.saved_set)
+            disk_path = self.images[idx] if can_read_disk else None
+            arr_snap = None if can_read_disk else self.curr_img
+        raw = self._raw_image_bytes(disk_path) if disk_path is not None else None
+        if raw is not None:
+            data, ctype = raw
+        else:
+            if arr_snap is None:
+                with self.lock:
+                    arr_snap = self.curr_img
+            data, ctype = encode_png_fast(arr_snap), "image/png"
+        with self.lock:
+            if self.version == ver:
+                self._curr_png_cache = (ver, data, ctype)
+        return data, ctype
+
+    def get_orig_image(self) -> Tuple[bytes, str]:
+        with self.lock:
+            if self._orig_png_cache[0] == self.img_idx and self._orig_png_cache[1]:
+                return self._orig_png_cache[1], self._orig_png_cache[2]
+            idx = self.img_idx
+            can_read_disk = bool(self.images and 0 <= idx < len(self.images) and idx not in self.saved_set)
+            disk_path = self.images[idx] if can_read_disk else None
+            arr_snap = None if can_read_disk else self.orig_img
+        raw = self._raw_image_bytes(disk_path) if disk_path is not None else None
+        if raw is not None:
+            data, ctype = raw
+        else:
+            if arr_snap is None:
+                with self.lock:
+                    arr_snap = self.orig_img
+            data, ctype = encode_png_fast(arr_snap), "image/png"
+        with self.lock:
+            if self.img_idx == idx:
+                self._orig_png_cache = (idx, data, ctype)
+        return data, ctype
+
+    def get_curr_png(self) -> bytes:
+        data, _ = self.get_curr_image()
+        return data
 
     def get_orig_png(self) -> bytes:
-        with self.lock:
-            if self._orig_png_cache[0] != self.img_idx:
-                self._orig_png_cache = (self.img_idx, encode_png(self.orig_img))
-            return self._orig_png_cache[1]
+        data, _ = self.get_orig_image()
+        return data
 
     def get_thumb_jpg(self, idx: int) -> bytes:
         with self.lock:
             if idx < 0 or idx >= len(self.images):
                 return b""
-            if idx not in self._thumb_cache:
-                im = imread_unicode(self.images[idx])
-                if im is None:
-                    return b""
-                h, w = im.shape[:2]
-                s = min(1.0, 96.0 / max(w, h, 1))
-                rs = cv2.resize(im, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
-                ok, buf = cv2.imencode(".jpg", rs, [cv2.IMWRITE_JPEG_QUALITY, 78])
-                self._thumb_cache[idx] = buf.tobytes() if ok else b""
-            return self._thumb_cache[idx]
+            cached = self._thumb_cache.get(idx)
+            if cached is not None:
+                return cached
+            path = self.images[idx]
+            rev = self.thumb_rev
+        # Decode & encode outside self.lock so parallel thumbnails never block canvas loading
+        im = imread_unicode(path)
+        if im is None:
+            return b""
+        h, w = im.shape[:2]
+        s = min(1.0, 96.0 / max(w, h, 1))
+        rs = cv2.resize(im, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", rs, [cv2.IMWRITE_JPEG_QUALITY, 78])
+        data = buf.tobytes() if ok else b""
+        if data:
+            with self.lock:
+                if self.thumb_rev == rev:
+                    self._thumb_cache[idx] = data
+        return data
 
     def get_stamp_mask_png(
         self,
@@ -1026,7 +1107,8 @@ class WorkbenchState:
         self.dirty_set.add(self.img_idx)
         self.last_backend = used
         self.version += 1
-        self._curr_png_cache = (-1, b"")
+        self._curr_png_cache = (-1, b"", "image/png")
+        self._curr_matches_orig = False
         return px, used, dt
 
     def stamp_action(self, params: Dict[str, object], heal_now: bool) -> Dict[str, object]:
@@ -1092,8 +1174,9 @@ class WorkbenchState:
                 self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
                 if not self.undo_stack:
                     self.dirty_set.discard(self.img_idx)
+                    self._curr_matches_orig = True
                 self.version += 1
-                self._curr_png_cache = (-1, b"")
+                self._curr_png_cache = (-1, b"", "image/png")
             return self._current_state_dict_locked()
 
     def redo(self) -> Dict[str, object]:
@@ -1103,8 +1186,9 @@ class WorkbenchState:
                 self.curr_img = self.redo_stack.pop()
                 self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
                 self.dirty_set.add(self.img_idx)
+                self._curr_matches_orig = False
                 self.version += 1
-                self._curr_png_cache = (-1, b"")
+                self._curr_png_cache = (-1, b"", "image/png")
             return self._current_state_dict_locked()
 
     def reset_curr(self) -> Dict[str, object]:
@@ -1114,8 +1198,9 @@ class WorkbenchState:
                 self.curr_img = self.orig_img.copy()
                 self.curr_gray = cv2.cvtColor(self.curr_img, cv2.COLOR_BGR2GRAY)
                 self.dirty_set.discard(self.img_idx)
+                self._curr_matches_orig = True
                 self.version += 1
-                self._curr_png_cache = (-1, b"")
+                self._curr_png_cache = (-1, b"", "image/png")
             return self._current_state_dict_locked()
 
     def save_curr(self) -> Dict[str, object]:
@@ -1974,7 +2059,12 @@ async function refreshCurrImages(resetOrig = false) {
   const v = state.curr.version;
   state.currImgEl = await loadImageEl(apiUrl(`/api/image/curr?v=${v}`));
   if (resetOrig || !state.origImgEl) {
-    state.origImgEl = await loadImageEl(apiUrl(`/api/image/orig?idx=${state.curr.idx}&t=${Date.now()}`));
+    if (state.curr.undo_count === 0 && !state.curr.dirty) {
+      // Unmodified image: reuse already-loaded currImgEl instead of transferring/decoding a second copy
+      state.origImgEl = state.currImgEl;
+    } else {
+      state.origImgEl = await loadImageEl(apiUrl(`/api/image/orig?idx=${state.curr.idx}&t=${Date.now()}`));
+    }
   }
 }
 
@@ -2507,7 +2597,9 @@ $("chkQueue").onchange = (e) => { state.queueMode = e.target.checked; if (!state
 
 // Init & reload support
 async function bootInit(keepView = false) {
-  const data = await (await fetch(apiUrl("/api/init"))).json();
+  const openQ = !keepView ? (new URLSearchParams(location.search).get("open") || "") : "";
+  const initUrl = openQ ? `/api/init?open=${encodeURIComponent(openQ)}` : "/api/init";
+  const data = await (await fetch(apiUrl(initUrl))).json();
   state.images = data.images;
   state.stamps = data.stamps;
   state.curr = data.state;
@@ -2693,13 +2785,22 @@ def handle_fix_get(
         send_bytes(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         return True
     if path == "/api/init":
+        open_rel = (qs.get("open", [""])[0] or "").strip()
+        if open_rel:
+            with wb.lock:
+                if wb.images:
+                    tidx = wb._find_image_idx_locked(open_rel)
+                    if tidx != wb.img_idx:
+                        wb._load_image_locked(tidx)
         send_json(HTTPStatus.OK, wb.get_init_payload())
         return True
     if path == "/api/image/curr":
-        send_bytes(HTTPStatus.OK, wb.get_curr_png(), "image/png")
+        data, ctype = wb.get_curr_image()
+        send_bytes(HTTPStatus.OK, data, ctype)
         return True
     if path == "/api/image/orig":
-        send_bytes(HTTPStatus.OK, wb.get_orig_png(), "image/png")
+        data, ctype = wb.get_orig_image()
+        send_bytes(HTTPStatus.OK, data, ctype)
         return True
     if path == "/api/thumb":
         idx = int(qs.get("idx", ["0"])[0])
