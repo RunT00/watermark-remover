@@ -3114,8 +3114,8 @@ BATCH_HTML = r"""<!DOCTYPE html>
         <div class="field"><label data-i18n="lbl_vlm_url">API URL</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
         <div class="field"><label data-i18n="lbl_vlm_model">Model</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_vlm_conc" data-i18n-title="lbl_vlm_conc_tip" title="Number of concurrent VLM requests (1-32)">Concurrency</label><input type="number" id="cfgVlmConcurrency" value="1" min="1" max="32" step="1" /></div>
-          <div class="field"><label data-i18n="lbl_vlm_pad">Box pad (px)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_conc" data-i18n-title="lbl_vlm_conc_tip" title="Number of concurrent VLM requests (1-32)">Concurrency (def 1)</label><input type="number" id="cfgVlmConcurrency" value="1" min="1" max="32" step="1" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_pad">Box pad px (def 12)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
         </div>
         <div class="drawer show" id="vlmAdvDrawer">
           <div class="grid2">
@@ -3130,11 +3130,11 @@ BATCH_HTML = r"""<!DOCTYPE html>
             <div class="field"><label data-i18n="lbl_think_budget">Think Budget (-1 auto)</label><input type="number" id="cfgVlmThinkBudget" value="-1" min="-1" step="128" /></div>
           </div>
           <div class="grid2">
-            <div class="field"><label data-i18n="lbl_max_tokens">Max Tokens</label><input type="number" id="cfgVlmMaxTokens" value="1024" min="128" step="128" /></div>
-            <div class="field"><label data-i18n="lbl_temp">Temperature</label><input type="number" id="cfgVlmTemp" value="0.0" min="0" max="2" step="0.1" /></div>
+            <div class="field"><label data-i18n="lbl_max_tokens">Max Tokens (def 1024)</label><input type="number" id="cfgVlmMaxTokens" value="1024" min="128" step="128" /></div>
+            <div class="field"><label data-i18n="lbl_temp">Temperature (def 0.0)</label><input type="number" id="cfgVlmTemp" value="0.0" min="0" max="2" step="0.1" /></div>
           </div>
           <div class="grid2">
-            <div class="field"><label data-i18n="lbl_max_side">Max side (0=orig)</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
+            <div class="field"><label data-i18n="lbl_max_side">Max side (def 1600, 0=orig)</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
             <div class="field"><label data-i18n="lbl_timeout">Timeout (s)</label><input type="number" id="cfgVlmTimeout" value="60" min="5" step="5" /></div>
           </div>
           <div class="field">
@@ -3285,11 +3285,11 @@ const I18N = {
     lbl_multi: "单图多模板 (--multi-stamp)", lbl_texts: "文字兜底（逗号分隔，可选）", ph_texts: "留空则仅用图片模板",
     sec_vlm: "VLM 模型与叠加文字检测", btn_model_opts: "⚙ 模型参数", btn_test_vlm: "测试连接",
     lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_force_vlm: "跳过模板，强制走 VLM", lbl_force_vlm_tip: "整批跳过 OpenCV 模板匹配，每张图直接走 VLM（保留当前模板启用/禁用配置）", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
-    lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_conc: "并发请求数", lbl_vlm_conc_tip: "同时发起的 VLM 请求数（1–32），需服务端支持并发（如 llama.cpp --parallel / vLLM）", lbl_vlm_pad: "框外扩 (px)",
+    lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_conc: "并发请求数 (默认1)", lbl_vlm_conc_tip: "同时发起的 VLM 请求数（1–32），需服务端支持并发（如 llama.cpp --parallel / vLLM）", lbl_vlm_pad: "框外扩 px (默认12)",
     lbl_think_mode: "思考模式", lbl_think_budget: "Think Budget (-1默认)",
     opt_think_auto: "auto (跟随服务)", opt_think_off: "off (关闭思考)", opt_think_on: "on (开启思考)",
-    lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
-    lbl_max_side: "整图最长边 (0=原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式",
+    lbl_max_tokens: "Max Tokens (默认1024)", lbl_temp: "Temperature (默认0.0)",
+    lbl_max_side: "最长边 (默认1600, 0原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式",
     opt_fmt_jpg90: "JPEG 90 (默认推荐)", opt_fmt_jpg95: "JPEG 95 (高质量)", opt_fmt_png: "PNG (无损)",
     lbl_extra_json: "附加 JSON 参数（可选）",
     stat_done: "总计 / 已完成", stat_ok: "成功修复", stat_vlm: "VLM 兜底", stat_um: "未匹配", stat_rv: "待复核", stat_time: "耗时 / 剩余",
@@ -3353,11 +3353,11 @@ const I18N = {
     lbl_multi: "Multi-stamp per image (--multi-stamp)", lbl_texts: "Text fallback (comma-sep, optional)", ph_texts: "Leave empty to use image stamps only",
     sec_vlm: "VLM Model & Overlay Text", btn_model_opts: "⚙ Model Opts", btn_test_vlm: "Ping VLM",
     lbl_use_vlm: "Detect all overlaid text with VLM", lbl_force_vlm: "Skip templates, force VLM", lbl_force_vlm_tip: "Skip OpenCV template matching and send every image straight to VLM (keeps your template enabled/disabled state intact)", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
-    lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_conc: "Concurrency", lbl_vlm_conc_tip: "Max concurrent VLM requests (1-32); requires server-side parallelism (e.g. llama.cpp --parallel / vLLM)", lbl_vlm_pad: "Box pad (px)",
+    lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_conc: "Concurrency (def 1)", lbl_vlm_conc_tip: "Max concurrent VLM requests (1-32); requires server-side parallelism (e.g. llama.cpp --parallel / vLLM)", lbl_vlm_pad: "Box pad px (def 12)",
     lbl_think_mode: "Thinking mode", lbl_think_budget: "Think Budget (-1 auto)",
     opt_think_auto: "auto (server default)", opt_think_off: "off (disable)", opt_think_on: "on (enable)",
-    lbl_max_tokens: "Max Tokens", lbl_temp: "Temperature",
-    lbl_max_side: "Max side (0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding",
+    lbl_max_tokens: "Max Tokens (def 1024)", lbl_temp: "Temperature (def 0.0)",
+    lbl_max_side: "Max side (def 1600, 0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding",
     opt_fmt_jpg90: "JPEG 90 (default)", opt_fmt_jpg95: "JPEG 95 (high quality)", opt_fmt_png: "PNG (lossless)",
     lbl_extra_json: "Extra JSON payload (optional)",
     stat_done: "Total / Done", stat_ok: "Repaired", stat_vlm: "VLM Fallback", stat_um: "Unmatched", stat_rv: "Needs Review", stat_time: "Elapsed / ETA",
