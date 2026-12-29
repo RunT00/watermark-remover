@@ -3103,7 +3103,6 @@ BATCH_HTML = r"""<!DOCTYPE html>
         <div class="card-title">
           <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_vlm">VLM Model & Overlay Text</span></span>
           <span style="display:flex;gap:4px">
-            <button class="btn sm ghost" id="btnToggleVlmAdv" data-i18n="btn_model_opts">⚙ Model Opts</button>
             <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm">Ping VLM</button>
           </span>
         </div>
@@ -3118,7 +3117,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
           <div class="field"><label data-i18n="lbl_vlm_conc" data-i18n-title="lbl_vlm_conc_tip" title="Number of concurrent VLM requests (1-32)">Concurrency</label><input type="number" id="cfgVlmConcurrency" value="1" min="1" max="32" step="1" /></div>
           <div class="field"><label data-i18n="lbl_vlm_pad">Box pad (px)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
         </div>
-        <div class="drawer" id="vlmAdvDrawer">
+        <div class="drawer show" id="vlmAdvDrawer">
           <div class="grid2">
             <div class="field">
               <label data-i18n="lbl_think_mode">Thinking mode</label>
@@ -4514,7 +4513,6 @@ $("stampUpload").onchange = async (e) => {
 };
 
 $("btnToggleDiscover").onclick = () => $("discoverDrawer").classList.toggle("show");
-$("btnToggleVlmAdv").onclick = () => $("vlmAdvDrawer").classList.toggle("show");
 
 async function toggleAllStamps(disabled) {
   const btnEn = $("btnEnableAllStamps"), btnDis = $("btnDisableAllStamps");
