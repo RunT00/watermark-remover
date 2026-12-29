@@ -917,9 +917,14 @@ class BatchManager:
                     "mode_tag": mode_tag,
                     "desc": st.desc,
                     "disabled": is_disabled,
+                    "mtime": round(mtime, 3),
                     "thumb": self._stamp_thumb_cache[ck][1],
                 })
             except Exception as e:
+                try:
+                    err_mtime = round(p.stat().st_mtime, 3)
+                except OSError:
+                    err_mtime = 0.0
                 items.append({
                     "file": p.name,
                     "name": p.stem,
@@ -930,6 +935,7 @@ class BatchManager:
                     "mode_tag": "Read Error",
                     "desc": str(e),
                     "disabled": is_disabled,
+                    "mtime": err_mtime,
                     "thumb": "",
                 })
         return items
@@ -2529,8 +2535,15 @@ BATCH_HTML = r"""<!DOCTYPE html>
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     flex-wrap: wrap; font-size: 11px; color: var(--muted); padding: 2px 0;
   }
-  .stamps-bulk-actions { display: inline-flex; gap: 5px; flex-shrink: 0; }
+  .stamps-bulk-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
   .stamps-bulk-bar .btn.sm { padding: 2px 8px; font-size: 11px; }
+  .stamps-sort-sel {
+    background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 2px 6px; font-size: 11px; line-height: 1.3; outline: none; cursor: pointer;
+    height: 22px; max-width: 118px;
+  }
+  .stamps-sort-sel:hover { border-color: var(--border-hi); }
+  .stamps-sort-sel:focus { border-color: var(--accent); }
   .stamps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 7px; min-width: 0; }
   .st-item {
     position: relative; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
@@ -2761,6 +2774,16 @@ BATCH_HTML = r"""<!DOCTYPE html>
         <div class="stamps-bulk-bar" id="stampsBulkBar" style="display:none">
           <span id="stampsBulkInfo"></span>
           <span class="stamps-bulk-actions">
+            <select id="stampsSort" class="stamps-sort-sel" data-i18n-title="st_sort_tip" title="Sort templates">
+              <option value="name_asc" data-i18n="st_sort_name_asc">Name A→Z</option>
+              <option value="name_desc" data-i18n="st_sort_name_desc">Name Z→A</option>
+              <option value="fill_desc" data-i18n="st_sort_fill_desc">Fill % ↓</option>
+              <option value="fill_asc" data-i18n="st_sort_fill_asc">Fill % ↑</option>
+              <option value="mtime_desc" data-i18n="st_sort_mtime_desc">Newest</option>
+              <option value="mtime_asc" data-i18n="st_sort_mtime_asc">Oldest</option>
+              <option value="active_first" data-i18n="st_sort_active_first">Active first</option>
+              <option value="disabled_first" data-i18n="st_sort_disabled_first">Disabled first</option>
+            </select>
             <button type="button" class="btn sm" id="btnEnableAllStamps" data-i18n="btn_enable_all" data-i18n-title="btn_enable_all_tip" title="Enable all templates">Enable All</button>
             <button type="button" class="btn sm" id="btnDisableAllStamps" data-i18n="btn_disable_all" data-i18n-title="btn_disable_all_tip" title="Disable all templates without deleting files">Disable All</button>
           </span>
@@ -2979,6 +3002,11 @@ const I18N = {
     btn_del_stamp: "删除", btn_disable_stamp: "禁用（不主动比对，保留文件；命中时仍可自动生成新模板）", btn_enable_stamp: "重新启用此模板",
     btn_enable_all: "全部启用", btn_disable_all: "全部禁用",
     btn_enable_all_tip: "一键启用当前目录下的所有模板", btn_disable_all_tip: "一键禁用当前目录下的所有模板（不删除文件）",
+    st_sort_tip: "模板列表排序方式",
+    st_sort_name_asc: "名称 A→Z", st_sort_name_desc: "名称 Z→A",
+    st_sort_fill_desc: "占比 高→低", st_sort_fill_asc: "占比 低→高",
+    st_sort_mtime_desc: "最新优先", st_sort_mtime_asc: "最早优先",
+    st_sort_active_first: "启用优先", st_sort_disabled_first: "禁用优先",
     st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
     resizer_tip: "左右拖拽调整侧边栏宽度（双击恢复默认）",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
@@ -3033,6 +3061,11 @@ const I18N = {
     btn_del_stamp: "Delete", btn_disable_stamp: "Disable (skip active matching, keep file; may still be auto-captured as new template)", btn_enable_stamp: "Re-enable template",
     btn_enable_all: "Enable All", btn_disable_all: "Disable All",
     btn_enable_all_tip: "Enable all templates in the current stamps folder", btn_disable_all_tip: "Disable all templates without deleting files",
+    st_sort_tip: "Sort templates",
+    st_sort_name_asc: "Name A→Z", st_sort_name_desc: "Name Z→A",
+    st_sort_fill_desc: "Fill % ↓", st_sort_fill_asc: "Fill % ↑",
+    st_sort_mtime_desc: "Newest", st_sort_mtime_asc: "Oldest",
+    st_sort_active_first: "Active first", st_sort_disabled_first: "Disabled first",
     st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
     resizer_tip: "Drag to resize sidebar (double-click to reset)",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
@@ -3273,7 +3306,7 @@ const PERSIST_IDS = [
   "cfgMaskThr","cfgCloseK","cfgOverwrite","cfgCopyUM","cfgDebug","cfgMulti","cfgTexts",
   "cfgUseVlm","cfgForceVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmConcurrency","cfgVlmPad",
   "cfgVlmThinkMode","cfgVlmThinkBudget","cfgVlmMaxTokens","cfgVlmTemp","cfgVlmMaxSide","cfgVlmTimeout","cfgVlmImgFmt","cfgVlmExtra",
-  "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter"
+  "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter","stampsSort"
 ];
 let _savePrefsTimer = null;
 const SIDEBAR_DEFAULT_W = 364, SIDEBAR_MIN_W = 280, SIDEBAR_MAX_W = 760;
@@ -3498,6 +3531,36 @@ function enqueueStampMutation(fn) {
   return next;
 }
 
+function sortStampsList(stamps) {
+  const mode = ($("stampsSort") && $("stampsSort").value) || "name_asc";
+  const cmpName = (a, b) => String(a.name || a.file || "").localeCompare(
+    String(b.name || b.file || ""), undefined, { numeric: true, sensitivity: "base" }
+  );
+  const out = Array.isArray(stamps) ? stamps.slice() : [];
+  out.sort((a, b) => {
+    switch (mode) {
+      case "name_desc":
+        return cmpName(b, a);
+      case "fill_desc":
+        return (Number(b.fill || 0) - Number(a.fill || 0)) || cmpName(a, b);
+      case "fill_asc":
+        return (Number(a.fill || 0) - Number(b.fill || 0)) || cmpName(a, b);
+      case "mtime_desc":
+        return (Number(b.mtime || 0) - Number(a.mtime || 0)) || cmpName(a, b);
+      case "mtime_asc":
+        return (Number(a.mtime || 0) - Number(b.mtime || 0)) || cmpName(a, b);
+      case "active_first":
+        return (Number(!!a.disabled) - Number(!!b.disabled)) || cmpName(a, b);
+      case "disabled_first":
+        return (Number(!!b.disabled) - Number(!!a.disabled)) || cmpName(a, b);
+      case "name_asc":
+      default:
+        return cmpName(a, b);
+    }
+  });
+  return out;
+}
+
 function renderStamps(stamps) {
   lastStamps = Array.isArray(stamps) ? stamps : [];
   const totalCnt = lastStamps.length;
@@ -3527,7 +3590,7 @@ function renderStamps(stamps) {
     g.innerHTML = `<div class="empty-mini">${t("stamps_empty")}</div>`;
     return;
   }
-  for (const st of lastStamps) {
+  for (const st of sortStampsList(lastStamps)) {
     const isOff = !!st.disabled;
     const modeTxt = st.mode_key ? t("mode_" + st.mode_key) : st.mode_tag;
     const d = document.createElement("div");
@@ -4060,6 +4123,7 @@ async function toggleAllStamps(disabled) {
 }
 if ($("btnEnableAllStamps")) $("btnEnableAllStamps").onclick = () => toggleAllStamps(false);
 if ($("btnDisableAllStamps")) $("btnDisableAllStamps").onclick = () => toggleAllStamps(true);
+if ($("stampsSort")) $("stampsSort").addEventListener("change", () => renderStamps(lastStamps));
 
 $("btnDiscoverStart").onclick = async () => {
   const vo = getVlmOpts();
