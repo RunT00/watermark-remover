@@ -42,7 +42,9 @@ import argparse
 import base64
 import gc
 import json
+import re
 import secrets
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -675,6 +677,8 @@ class WorkbenchState:
         self.lama_box: List[object] = shared_lama_box if shared_lama_box is not None else [None]
 
         self.unmatched_set: set[str] = set()
+        self.uploads_dir = Path(tempfile.gettempdir()) / "watermark_fix_uploads"
+        self.uploaded_paths: set[str] = set()
         self._load_unmatched_locked()
 
         self.img_idx = 0
@@ -727,7 +731,14 @@ class WorkbenchState:
             cur_name = preferred_name
             if not cur_name and self.images and 0 <= self.img_idx < len(self.images):
                 cur_name = self._rel_name(self.images[self.img_idx])
-            self.images = images
+            kept_uploads: List[Path] = []
+            seen_res = {str(p.resolve()) for p in images}
+            for old_p in self.images:
+                rp = str(old_p.resolve())
+                if rp in self.uploaded_paths and rp not in seen_res and old_p.is_file():
+                    kept_uploads.append(old_p)
+                    seen_res.add(rp)
+            self.images = list(images) + kept_uploads
             self.stamps = stamps
             if base_input_dir is not None:
                 self.base_input_dir = base_input_dir
@@ -777,6 +788,8 @@ class WorkbenchState:
         return p.name
 
     def _get_save_path(self, img_path: Path) -> Path:
+        if str(img_path.resolve()) in self.uploaded_paths:
+            return img_path
         if self.out_override is not None:
             if len(self.images) == 1 and self.out_override.suffix.lower() in IMAGE_EXTS:
                 return self.out_override
@@ -876,19 +889,75 @@ class WorkbenchState:
                 "stamps": self._stamps_info_locked(),
             }
 
+    def _images_info_locked(self) -> List[Dict[str, object]]:
+        items: List[Dict[str, object]] = []
+        for i, p in enumerate(self.images):
+            rel = self._rel_name(p)
+            items.append({
+                "idx": i,
+                "name": rel,
+                "stem": p.stem,
+                "unmatched": rel in self.unmatched_set or p.name in self.unmatched_set,
+                "uploaded": str(p.resolve()) in self.uploaded_paths,
+                "saved": i in self.saved_set,
+                "dirty": i in self.dirty_set,
+            })
+        return items
+
+    def upload_image(self, filename: str, data_b64: str) -> Dict[str, object]:
+        if not data_b64:
+            return {"ok": False, "error": "Empty image payload"}
+        if "," in data_b64:
+            data_b64 = data_b64.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(data_b64)
+        except Exception as e:
+            return {"ok": False, "error": f"Invalid base64 image data: {e}"}
+        base_name = Path(filename or "upload.png").name
+        base_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base_name).strip() or "upload.png"
+        ext = Path(base_name).suffix.lower()
+        if ext not in IMAGE_EXTS:
+            return {"ok": False, "error": "Unsupported image format (.png/.jpg/.webp/.bmp/.tif)"}
+        stem = Path(base_name).stem or "upload"
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        out_p = self.uploads_dir / f"{stem}{ext}"
+        suf = 2
+        while out_p.exists():
+            out_p = self.uploads_dir / f"{stem}_{suf}{ext}"
+            suf += 1
+        out_p.write_bytes(raw)
+        test_img = imread_unicode(out_p)
+        if test_img is None:
+            try:
+                out_p.unlink()
+            except OSError:
+                pass
+            return {"ok": False, "error": "Unable to decode uploaded image"}
+        with self.lock:
+            self.uploaded_paths.add(str(out_p.resolve()))
+            self.images.append(out_p)
+            new_idx = len(self.images) - 1
+            self._thumb_cache.pop(new_idx, None)
+            self._load_image_locked(new_idx)
+            print(f"[Upload] {out_p.name} ({test_img.shape[1]}x{test_img.shape[0]})")
+            return {
+                "ok": True,
+                "idx": new_idx,
+                "file": out_p.name,
+                "images": self._images_info_locked(),
+                "state": self._current_state_dict_locked(),
+            }
+
+    def get_download_image(self) -> Tuple[bytes, str, str]:
+        data, ctype = self.get_curr_image()
+        with self.lock:
+            stem = self.images[self.img_idx].stem if (self.images and 0 <= self.img_idx < len(self.images)) else "image"
+        ext = ".jpg" if ctype == "image/jpeg" else ".png"
+        return data, ctype, f"{stem}_fixed{ext}"
+
     def get_init_payload(self) -> Dict[str, object]:
         with self.lock:
-            items = []
-            for i, p in enumerate(self.images):
-                rel = self._rel_name(p)
-                items.append({
-                    "idx": i,
-                    "name": rel,
-                    "stem": p.stem,
-                    "unmatched": rel in self.unmatched_set or p.name in self.unmatched_set,
-                    "saved": i in self.saved_set,
-                    "dirty": i in self.dirty_set,
-                })
+            items = self._images_info_locked()
             stamps_info = []
             for i, st in enumerate(self.stamps):
                 stamps_info.append({
@@ -1308,6 +1377,17 @@ WEB_HTML = r"""<!DOCTYPE html>
   .tag.saved { background: #14532d; color: #86efac; }
   .tag.dirty { background: #7c2d12; color: #fdba74; }
   .tag.um { background: #4c1d95; color: #ddd6fe; }
+  .tag.up { background: rgba(79, 124, 255, .22); color: #93b4ff; }
+  .upload-row { display: flex; gap: 6px; margin-bottom: 6px; }
+  .upload-row .btn { flex: 1; justify-content: center; font-weight: 600; }
+  .viewport.drop-active::after {
+    content: attr(data-drop-hint);
+    position: absolute; inset: 12px; z-index: 25;
+    border: 2px dashed var(--accent); border-radius: 12px;
+    background: rgba(12, 15, 20, .72); color: #dbeafe;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; font-weight: 600; pointer-events: none;
+  }
 
   /* Center viewport */
   .viewport { position: relative; background: #0d0f13; overflow: hidden; min-width: 0; min-height: 0; }
@@ -1392,12 +1472,16 @@ WEB_HTML = r"""<!DOCTYPE html>
     <span class="badge" id="backendBadge">lama</span>
     <span class="badge" id="saveModeBadge">Overwrite in place</span>
     <span class="badge dirty" id="dirtyBadge" style="display:none" data-i18n="tag_dirty">Dirty</span>
+    <button class="btn" id="btnDownload" data-i18n-title="tip_download" title="Download current repaired image" data-i18n="download">Download</button>
     <button class="btn" id="btnSave" data-i18n-title="tip_save" title="Save current image (S)"><span data-i18n="save">Save</span> <span class="kbd">S</span></button>
     <button class="btn ok" id="btnSaveNext" data-i18n-title="tip_save_next" title="Save and next image (Enter)"><span data-i18n="save_next">Save &amp; Next</span> <span class="kbd">Enter</span></button>
   </header>
 
   <aside class="sidebar-left">
     <div class="side-head">
+      <div class="upload-row">
+        <label class="btn primary" style="cursor:pointer" data-i18n-title="tip_upload_img" title="Upload a single image to retouch (or drag &amp; drop onto canvas)"><span data-i18n="btn_upload_img">+ Upload Photo</span><input type="file" id="fixUpload" accept="image/*" hidden /></label>
+      </div>
       <input class="search" id="searchInput" type="text" data-i18n-ph="search_ph" placeholder="Search files..." />
       <div class="filter-tabs" id="filterTabs">
         <button class="active" data-filter="all" data-i18n="f_all">All</button>
@@ -1520,9 +1604,11 @@ const FIX_I18N = {
     tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_eraser: "擦除队列待修蒙版 (3，自动开启队列模式)", tip_rect: "矩形框选修补 (4)", tip_pan: "抓手平移画布 (5 / 空格)",
     undo: "撤销", redo: "重做", reset: "重置", cmp: "原图对比", fit: "适应窗口",
     tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "重置到打开时状态 (R)", tip_cmp: "点击切换分屏对比，或按住 \\ 查看原图", tip_fit: "重置缩放居中 (0)",
-    save: "保存", save_next: "保存并下一张", tip_save: "保存当前图 (S)", tip_save_next: "保存并下一张 (Enter)", search_ph: "搜索文件名...",
+    save: "保存", save_next: "保存并下一张", download: "下载", tip_download: "下载当前修好的图片（不改动原目录）", tip_save: "保存当前图 (S)", tip_save_next: "保存并下一张 (Enter)", search_ph: "搜索文件名...",
+    btn_upload_img: "+ 上传单张图片", tip_upload_img: "上传单张照片进来修图（也可直接拖拽图片到画布上）", drop_hint: "松开即可上传修图",
+    busy_upload: "正在上传图片...", msg_uploaded: "已上传", msg_upload_fail: "上传失败: ",
     f_all: "全部", f_dirty: "未保存", f_um: "未匹配",
-    tag_saved: "已保存", tag_dirty: "未保存", tag_um: "未匹配",
+    tag_saved: "已保存", tag_dirty: "未保存", tag_um: "未匹配", tag_up: "已上传",
     save_copy: "另存 *_fixed.png", save_override: "保存至 -o 目录", save_inplace: "原地覆盖",
     cmp_hold: "原图预览（松开 \\ 返回）", cmp_orig: "原图", cmp_fixed: "修复后",
     sec_stamps: "水印模板", crop_stamp: "+ 框选存模板", tip_crop_stamp: "在图上拉框提取新水印并保存到 stamps/", auto_fit: "自动匹配尺寸 / 角度",
@@ -1563,9 +1649,11 @@ const FIX_I18N = {
     tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_eraser: "Erase queued mask strokes (3, enables Queue mode)", tip_rect: "Rectangle box repair (4)", tip_pan: "Pan canvas (5 / Space)",
     undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
     tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to initial state (R)", tip_cmp: "Toggle split compare, or hold \\ to peek original", tip_fit: "Fit image to window (0)",
-    save: "Save", save_next: "Save & Next", tip_save: "Save current image (S)", tip_save_next: "Save and next image (Enter)", search_ph: "Search files...",
+    save: "Save", save_next: "Save & Next", download: "Download", tip_download: "Download the current image", tip_save: "Save current image (S)", tip_save_next: "Save and next image (Enter)", search_ph: "Search files...",
+    btn_upload_img: "+ Upload Photo", tip_upload_img: "Upload a single image to retouch (or drag & drop onto canvas)", drop_hint: "Drop image to upload & edit",
+    busy_upload: "Uploading image...", msg_uploaded: "Uploaded", msg_upload_fail: "Upload failed: ",
     f_all: "All", f_dirty: "Dirty", f_um: "Unmatched",
-    tag_saved: "Saved", tag_dirty: "Dirty", tag_um: "Unmatched",
+    tag_saved: "Saved", tag_dirty: "Dirty", tag_um: "Unmatched", tag_up: "Uploaded",
     save_copy: "Save *_fixed.png", save_override: "Save to -o dir", save_inplace: "Overwrite in place",
     cmp_hold: "Original (release \\ to return)", cmp_orig: "Original", cmp_fixed: "Fixed",
     sec_stamps: "Templates", crop_stamp: "+ Crop Stamp", tip_crop_stamp: "Drag a box on the image to extract a new watermark into stamps/", auto_fit: "Auto-fit Scale / Angle",
@@ -1622,6 +1710,8 @@ function applyFixLang(nextLang) {
   document.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = ft(el.dataset.i18nHtml); });
   const lb = document.getElementById("btnFixLang");
   if (lb) lb.textContent = fixLang === "en" ? "中文" : "EN";
+  const vpEl = document.getElementById("viewport");
+  if (vpEl) vpEl.setAttribute("data-drop-hint", ft("drop_hint"));
   if (fixStateReady) {
     updateSaveModeBadge();
     renderImageList();
@@ -2107,6 +2197,7 @@ function renderImageList() {
       <div class="img-meta">
         <div class="img-name" title="${it.name}">${it.idx + 1}. ${it.name}</div>
         <div class="img-tags">
+          ${it.uploaded ? `<span class="tag up">${ft("tag_up")}</span>` : ""}
           ${it.saved ? `<span class="tag saved">${ft("tag_saved")}</span>` : ""}
           ${it.dirty ? `<span class="tag dirty">${ft("tag_dirty")}</span>` : ""}
           ${it.unmatched ? `<span class="tag um">${ft("tag_um")}</span>` : ""}
@@ -2623,6 +2714,80 @@ $("btnRedo").onclick = doRedo;
 $("btnReset").onclick = doReset;
 $("btnSave").onclick = () => doSave(false);
 $("btnSaveNext").onclick = () => doSave(true);
+if ($("btnDownload")) {
+  $("btnDownload").onclick = () => {
+    if (!state.curr || state.curr.idx < 0) return;
+    const a = document.createElement("a");
+    a.href = apiUrl(`/api/download?v=${state.curr.version}&t=${Date.now()}`);
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+}
+async function uploadImageFile(file) {
+  if (!file || state.busy) return;
+  if (state.curr && state.curr.dirty) {
+    if (!confirm(ft("confirm_switch"))) return;
+  }
+  const reader = new FileReader();
+  reader.onload = async () => {
+    setBusy(true, ft("busy_upload"));
+    try {
+      const r = await apiPost("/api/upload_image", { file: file.name, data_b64: reader.result });
+      if (!r.ok) {
+        toast(ft("msg_upload_fail") + (r.error || "error"), 3600);
+        return;
+      }
+      state.images = r.images || state.images;
+      state.curr = r.state;
+      resetMaskCanvases(state.curr.w, state.curr.h);
+      clearPendingMask();
+      await refreshCurrImages(true);
+      fitView();
+      renderImageList();
+      toast(`${ft("msg_uploaded")}: ${r.file}`);
+      setStatusFrom(() => `${ft("st_opened")} ${state.curr.name}`);
+    } catch (e) {
+      toast(ft("msg_upload_fail") + e.message, 3600);
+    } finally {
+      setBusy(false);
+    }
+  };
+  reader.readAsDataURL(file);
+}
+if ($("fixUpload")) {
+  $("fixUpload").onchange = (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) uploadImageFile(f);
+    e.target.value = "";
+  };
+}
+(function wireViewportDrop() {
+  let dragDepth = 0;
+  vp.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer || ![...(e.dataTransfer.types || [])].includes("Files")) return;
+    e.preventDefault();
+    dragDepth++;
+    vp.classList.add("drop-active");
+  });
+  vp.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer || ![...(e.dataTransfer.types || [])].includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  vp.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) vp.classList.remove("drop-active");
+  });
+  vp.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    vp.classList.remove("drop-active");
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) uploadImageFile(f);
+  });
+})();
 $("btnAutoFit").onclick = doAutoFit;
 $("btnFlush").onclick = flushQueue;
 $("btnClearQueue").onclick = clearPendingMask;
@@ -2936,6 +3101,17 @@ def handle_fix_get(
         data, ctype = wb.get_orig_image()
         send_bytes(HTTPStatus.OK, data, ctype)
         return True
+    if path == "/api/download":
+        data, ctype, dl_name = wb.get_download_image()
+        ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", dl_name) or "image_fixed.png"
+        quoted_name = urllib.parse.quote(dl_name)
+        send_bytes(
+            HTTPStatus.OK,
+            data,
+            ctype,
+            {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quoted_name}"},
+        )
+        return True
     if path == "/api/thumb":
         idx = int(qs.get("idx", ["0"])[0])
         data = wb.get_thumb_jpg(idx)
@@ -2995,6 +3171,12 @@ def handle_fix_post(
             int(body.get("y1", 0)),
             int(body.get("x2", 0)),
             int(body.get("y2", 0)),
+        ))
+        return True
+    if path == "/api/upload_image":
+        send_json(HTTPStatus.OK, wb.upload_image(
+            str(body.get("file", "")),
+            str(body.get("data_b64", "")),
         ))
         return True
     if path == "/api/shutdown":
