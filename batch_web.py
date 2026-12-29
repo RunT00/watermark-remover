@@ -727,6 +727,97 @@ class BatchManager:
         finally:
             self._pick_lock.release()
 
+    def _recompute_result_stats_unlocked(self) -> None:
+        self.total = len(self.results)
+        self.done = len(self.results)
+        self.skipped = 0
+        self.success = 0
+        self.vlm_fallback = 0
+        self.unmatched = 0
+        self.review = 0
+        self.matched_stats = {}
+        for it in self.results:
+            st_k = str(it.get("status", ""))
+            lbl = str(it.get("label", ""))
+            if st_k == "skipped":
+                self.skipped += 1
+            elif st_k == "unmatched":
+                self.unmatched += 1
+            elif st_k == "vlm":
+                self.success += 1
+                self.vlm_fallback += 1
+                self.matched_stats["VLM"] = self.matched_stats.get("VLM", 0) + 1
+            elif st_k == "review":
+                self.success += 1
+                self.review += 1
+                if lbl == "VLM":
+                    self.vlm_fallback += 1
+                    self.matched_stats["VLM"] = self.matched_stats.get("VLM", 0) + 1
+                else:
+                    for part in lbl.split("+"):
+                        if part:
+                            self.matched_stats[part] = self.matched_stats.get(part, 0) + 1
+            elif st_k == "ok":
+                self.success += 1
+                for part in lbl.split("+"):
+                    if part:
+                        self.matched_stats[part] = self.matched_stats.get(part, 0) + 1
+        if not self.results:
+            self.started_at = 0.0
+            self.finished_at = 0.0
+            self.vlm_retry = 0
+
+    def _prune_missing_results(self) -> bool:
+        """Drop gallery result entries whose backing image file no longer exists on disk."""
+        with self.lock:
+            if self.running or self.discover_running or not self.results:
+                return False
+            results_snap = [dict(it) for it in self.results]
+            in_dir = self.last_dirs["input"]
+            out_dir = self.last_dirs["output"]
+            dbg_dir = self.last_dirs["debug"]
+
+        def _exists_in(base: Path, rel: str) -> bool:
+            if not rel:
+                return False
+            try:
+                p = (base / rel).resolve()
+                return rwb.is_inside_dir(p, base) and p.is_file()
+            except OSError:
+                return False
+
+        kept: List[Dict[str, object]] = []
+        removed = False
+        dbg_changed = False
+        for it in results_snap:
+            out_rel = str(it.get("output_rel", "") or "")
+            in_rel = str(it.get("input_rel", "") or "")
+            if out_rel:
+                alive = _exists_in(out_dir, out_rel)
+            elif in_rel:
+                alive = _exists_in(in_dir, in_rel)
+            else:
+                alive = False
+            if not alive:
+                removed = True
+                continue
+            dbg_rel = str(it.get("debug_rel", "") or "")
+            if dbg_rel and not _exists_in(dbg_dir, dbg_rel):
+                it["debug_rel"] = ""
+                dbg_changed = True
+            kept.append(it)
+
+        if not removed and not dbg_changed:
+            return False
+
+        with self.lock:
+            if self.running or self.discover_running or len(self.results) != len(results_snap):
+                return False
+            self.results = kept
+            if removed:
+                self._recompute_result_stats_unlocked()
+        return True
+
     def refresh_workspace(self, cfg: Optional[Dict[str, object]] = None) -> Dict[str, object]:
         with self.lock:
             if cfg:
@@ -743,6 +834,7 @@ class BatchManager:
             rev = self.media_rev
             has_fix = self.fix_wb is not None
 
+        self._prune_missing_results()
         dir_stats = self.inspect_dirs()
         in_count = int(dir_stats["input"]["count"])
         out_count = int(dir_stats["output"]["count"])
@@ -759,6 +851,7 @@ class BatchManager:
             "media_rev": rev,
             "config_rev": config_rev,
             "stamps": stamps,
+            "status": self.get_status(),
             "fix_loaded": has_fix,
         }
 
@@ -845,6 +938,7 @@ class BatchManager:
         with self.lock:
             dirs = {k: str(v) for k, v in self.last_dirs.items()}
             st_dir = self.last_dirs["stamps"]
+        self._prune_missing_results()
         prefs = self.load_prefs()
         config_rev = self.get_config_rev()
         dir_stats = self.inspect_dirs()
@@ -3327,8 +3421,29 @@ async function doRefresh(openRel = "", silent = false) {
     if (r.dir_stats) renderDirStats(r.dir_stats);
     $("dirBadge").textContent = `in: ${r.input_count} · out: ${r.output_count}`;
     applyStampsPayload(r);
+    const prevModalItem = modalIdx >= 0 ? filteredResults[modalIdx] : null;
+    if (r.status) {
+      allResults = Array.isArray(r.status.results) ? r.status.results : [];
+      lastResCount = allResults.length;
+      applyStatus(r.status);
+    }
     renderGallery();
-    if (modalIdx >= 0) renderModal();
+    if (prevModalItem) {
+      if (filteredResults.length === 0) {
+        closeModal();
+      } else {
+        const nextIdx = filteredResults.findIndex((x) =>
+          (prevModalItem.input_rel && x.input_rel === prevModalItem.input_rel) ||
+          (prevModalItem.output_rel && x.output_rel === prevModalItem.output_rel)
+        );
+        if (nextIdx >= 0) {
+          modalIdx = nextIdx;
+          renderModal();
+        } else {
+          closeModal();
+        }
+      }
+    }
     if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: openRel }, "*");
     if (!silent) {
       toast(lang === "en"
