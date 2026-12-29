@@ -3281,6 +3281,8 @@ function localizeInfo(info) {
     .replace(/edge\+/g, "边缘+")
     .replace(/·\s*copied\b/g, "· 已原样复制")
     .replace(/·\s*review\b/g, "· 待复核")
+    .replace(/·\s*mask\s+0px\b/g, "· 掩膜 0px")
+    .replace(/\bVLM:\s*no overlay found\b/g, "VLM 未检出叠加文字")
     .replace(/\bno candidate\b/g, "无可用候选")
     .replace(/\bbest=/g, "最高分=");
 }
