@@ -1461,6 +1461,7 @@ class BatchManager:
                 "extra_json": str(cfg.get("vlm_extra_json", "") or ""),
                 "img_format": str(cfg.get("vlm_img_format", "jpg") or "jpg"),
                 "img_quality": int(cfg.get("vlm_img_quality", 90) or 90),
+                "log_cb": self._append_log,
             }
 
             um_file: Optional[Path] = None
@@ -1583,6 +1584,7 @@ class BatchManager:
             "extra_json": str(cfg.get("vlm_extra_json", "") or ""),
             "img_format": str(cfg.get("vlm_img_format", "jpg") or "jpg"),
             "img_quality": int(cfg.get("vlm_img_quality", 90) or 90),
+            "log_cb": self._append_log,
         }
         args = argparse.Namespace(
             thresh=thresh,

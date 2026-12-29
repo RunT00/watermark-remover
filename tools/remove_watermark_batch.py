@@ -1537,24 +1537,129 @@ def select_candidates_for_image(
 # Optional VLM overlay-text detection and verification loop (OpenAI / Basalt compatible)
 # ---------------------------------------------------------------------------
 
-def _encode_image_b64(img_bgr: np.ndarray, max_side: int = 1600, quality: int = 90, img_format: str = "jpg") -> Tuple[str, str]:
-    h, w = img_bgr.shape[:2]
-    if max_side > 0 and max(h, w) > max_side:
-        s = max_side / float(max(h, w))
-        work = cv2.resize(img_bgr, (max(1, int(round(w * s))), max(1, int(round(h * s)))), interpolation=cv2.INTER_AREA)
-    else:
-        work = img_bgr
+_VLM_DEFAULT_MAX_PIXELS = 60_000_000  # stay safely below Basalt's 64 MP per-image limit
+_VLM_DEFAULT_MAX_BYTES = 30 * 1024 * 1024  # stay safely below Basalt's 32 MiB per-image limit
+
+
+def _vlm_log(msg: str, vlm_opts: Optional[Dict[str, object]] = None) -> None:
+    cb = vlm_opts.get("log_cb") if isinstance(vlm_opts, dict) else None
+    if callable(cb):
+        try:
+            cb(msg)
+            return
+        except Exception:
+            pass
+    print(msg, flush=True)
+
+
+def _format_http_err_body(raw_body: str, limit: int = 240) -> str:
+    txt = (raw_body or "").strip()
+    if not txt:
+        return ""
+    try:
+        data = json.loads(txt)
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict):
+                msg = str(err.get("message") or err.get("detail") or err.get("type") or "").strip()
+                if msg:
+                    txt = msg
+            elif isinstance(err, str) and err.strip():
+                txt = err.strip()
+            elif data.get("detail"):
+                txt = str(data.get("detail")).strip()
+    except Exception:
+        pass
+    txt = re.sub(r"\s+", " ", txt)
+    return (txt[:limit] + "...") if len(txt) > limit else txt
+
+
+def _encode_image_b64(
+    img_bgr: np.ndarray,
+    max_side: int = 1600,
+    quality: int = 90,
+    img_format: str = "jpg",
+    max_pixels: int = _VLM_DEFAULT_MAX_PIXELS,
+    max_bytes: int = _VLM_DEFAULT_MAX_BYTES,
+    log_cb=None,
+) -> Tuple[str, str]:
+    def _log(msg: str) -> None:
+        if callable(log_cb):
+            try:
+                log_cb(msg)
+                return
+            except Exception:
+                pass
+        print(msg, flush=True)
+
+    orig_h, orig_w = img_bgr.shape[:2]
+    work = img_bgr
+    adjusted_reasons: List[str] = []
+    if max_side > 0 and max(orig_h, orig_w) > max_side:
+        s = max_side / float(max(orig_h, orig_w))
+        work = cv2.resize(work, (max(1, int(round(orig_w * s))), max(1, int(round(orig_h * s)))), interpolation=cv2.INTER_AREA)
+
+    if max_pixels > 0:
+        wh, ww = work.shape[:2]
+        if ww * wh > max_pixels:
+            ps = float(np.sqrt(float(max_pixels) / float(ww * wh)))
+            nw = max(1, int(round(ww * ps)))
+            nh = max(1, int(round(wh * ps)))
+            while nw * nh > max_pixels and max(nw, nh) > 1:
+                if nw >= nh:
+                    nw -= 1
+                else:
+                    nh -= 1
+            work = cv2.resize(work, (nw, nh), interpolation=cv2.INTER_AREA)
+            adjusted_reasons.append(f"pixels {ww * wh / 1e6:.1f}MP->{nw * nh / 1e6:.1f}MP")
+
     fmt = (img_format or "jpg").strip().lower()
-    if fmt == "png":
-        ok, buf = cv2.imencode(".png", work)
-        if not ok:
-            raise RuntimeError("PNG encode failed")
-        return base64.b64encode(buf.tobytes()).decode("ascii"), "image/png"
     q = max(1, min(100, int(quality)))
-    ok, buf = cv2.imencode(".jpg", work, [cv2.IMWRITE_JPEG_QUALITY, q])
-    if not ok:
-        raise RuntimeError("JPEG encode failed")
-    return base64.b64encode(buf.tobytes()).decode("ascii"), "image/jpeg"
+
+    def _encode_once(f_name: str, q_val: int) -> Tuple[bytes, str]:
+        if f_name == "png":
+            ok, buf = cv2.imencode(".png", work)
+            if not ok:
+                raise RuntimeError("PNG encode failed")
+            return buf.tobytes(), "image/png"
+        ok, buf = cv2.imencode(".jpg", work, [cv2.IMWRITE_JPEG_QUALITY, max(1, min(100, int(q_val)))])
+        if not ok:
+            raise RuntimeError("JPEG encode failed")
+        return buf.tobytes(), "image/jpeg"
+
+    raw, mime = _encode_once(fmt, q)
+    used_desc = "PNG" if fmt == "png" else f"JPEG {q}"
+
+    if max_bytes > 0 and len(raw) > max_bytes:
+        orig_mb = len(raw) / (1024 * 1024)
+        tried_jpg: List[int] = []
+        if fmt == "png":
+            tried_jpg = [95, 90, 85, 75]
+        else:
+            tried_jpg = [qv for qv in (90, 85, 75) if qv < q]
+        for qv in tried_jpg:
+            cand, cand_mime = _encode_once("jpg", qv)
+            raw, mime, used_desc = cand, cand_mime, f"JPEG {qv}"
+            if len(raw) <= max_bytes:
+                break
+        if len(raw) > max_bytes:
+            for _ in range(6):
+                wh, ww = work.shape[:2]
+                if max(ww, wh) <= 512:
+                    break
+                nw = max(1, int(round(ww * 0.8)))
+                nh = max(1, int(round(wh * 0.8)))
+                work = cv2.resize(work, (nw, nh), interpolation=cv2.INTER_AREA)
+                cand, cand_mime = _encode_once("jpg", 85)
+                raw, mime, used_desc = cand, cand_mime, f"JPEG 85"
+                if len(raw) <= max_bytes:
+                    break
+        adjusted_reasons.append(f"size {orig_mb:.1f}MiB->{len(raw) / (1024 * 1024):.1f}MiB ({used_desc})")
+
+    if adjusted_reasons:
+        wh, ww = work.shape[:2]
+        _log(f"  [VLM auto-fit] {orig_w}x{orig_h} -> {ww}x{wh} ({', '.join(adjusted_reasons)})")
+    return base64.b64encode(raw).decode("ascii"), mime
 
 
 def _encode_jpeg_b64(img_bgr: np.ndarray, max_side: int = 1600, quality: int = 90) -> str:
@@ -1686,7 +1791,13 @@ def vlm_chat_json(
     eff_fmt = str(opts.get("img_format", "jpg") or "jpg").strip().lower()
     eff_quality = int(opts.get("img_quality", 90) or 90)
 
-    b64, mime = _encode_image_b64(img_bgr, max_side=max_side, quality=eff_quality, img_format=eff_fmt)
+    b64, mime = _encode_image_b64(
+        img_bgr,
+        max_side=max_side,
+        quality=eff_quality,
+        img_format=eff_fmt,
+        log_cb=opts.get("log_cb"),
+    )
     messages: List[Dict[str, object]] = [
         {
             "role": "user",
@@ -1734,12 +1845,16 @@ def vlm_chat_json(
                         _VLM_COOLDOWN_MSG_PRINTED = True
                         should_log = True
                 if should_log:
-                    print("  [VLM low-RAM cooldown 12s] Lower server --resident-budget-gib, disable thinking, or reduce max_side")
+                    _vlm_log("  [VLM low-RAM cooldown 12s] Lower server --resident-budget-gib, disable thinking, or reduce max_side", vlm_opts)
                 return None
             if e.code >= 500 and attempt == 0:
                 time.sleep(0.5)
                 continue
-            print(f"  [VLM error] {e}")
+            detail = _format_http_err_body(err_body)
+            if detail:
+                _vlm_log(f"  [VLM HTTP {e.code}] {detail}", vlm_opts)
+            else:
+                _vlm_log(f"  [VLM error] {e}", vlm_opts)
             return None
         except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as e:
             if attempt == 0 and isinstance(e, TimeoutError):
@@ -1747,7 +1862,7 @@ def vlm_chat_json(
             if "10061" in str(e) or "Connection refused" in str(e):
                 with _VLM_COOLDOWN_LOCK:
                     _VLM_COOLDOWN_UNTIL = time.time() + 10.0
-            print(f"  [VLM error] {e}")
+            _vlm_log(f"  [VLM error] {e}", vlm_opts)
             return None
     return None
 
@@ -2104,8 +2219,8 @@ def vlm_detect_watermarks_labeled(
         if found:
             return [(b, "") for b in _vlm_expand_if_touching(img_bgr, cbox, found, url, model, timeout, hint_names, vlm_opts=vlm_opts)]
 
-    cw = min(max(240, min(W, H) // 5), 320, W)
-    ch = min(max(220, min(W, H) // 5), 320, H)
+    cw = min(max(240, W // 4), W)
+    ch = min(max(220, H // 4), H)
     corners = [
         (0, 0, cw, ch),
         (W - cw, 0, W, ch),
