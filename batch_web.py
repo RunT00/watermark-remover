@@ -34,6 +34,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -130,7 +131,12 @@ class BatchManager:
         self.fix_wb: Optional[fg.WorkbenchState] = None
         self.media_rev = 1
         self.config_path = self.base_dir / ".workbench_config.json"
+        self._config_rev = 0
         _init_prefs = self.load_prefs()
+        for _pk, _ck in (("dirInput", "input"), ("dirStamps", "stamps"), ("dirOutput", "output"), ("dirDebug", "debug")):
+            _raw = _init_prefs.get(_pk)
+            if isinstance(_raw, str) and rwb.clean_path_str(_raw):
+                self.last_dirs[_ck] = self._resolve_dir(_raw, _ck)
         self.ui_lang = str(_init_prefs.get("_lang", "en") or "en")
         self.lama_device = str(_init_prefs.get("cfgLamaDevice", "auto") or "auto").strip().lower()
         self._device_info: Optional[Dict[str, object]] = None
@@ -151,26 +157,73 @@ class BatchManager:
     def _tr(self, zh: str, en: str) -> str:
         return en if self.ui_lang == "en" else zh
 
-    def load_prefs(self) -> Dict[str, object]:
+    def _load_prefs_unlocked(self) -> Tuple[Dict[str, object], bool]:
         if not self.config_path.is_file():
-            return {}
+            return {}, True
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                return data, True
+            return {}, False
         except Exception:
-            return {}
+            return {}, False
+
+    def _write_config_unlocked(self, data: Dict[str, object]) -> None:
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".workbench_config.",
+            suffix=".tmp",
+            dir=str(self.config_path.parent),
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            last_err: Optional[OSError] = None
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_path, self.config_path)
+                    last_err = None
+                    break
+                except OSError as e:
+                    last_err = e
+                    time.sleep(0.02 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
+            self._config_rev += 1
+        except Exception:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            raise
+
+    def get_config_rev(self) -> int:
+        with self.lock:
+            return self._config_rev
+
+    def load_prefs(self) -> Dict[str, object]:
+        with self.lock:
+            data, _ = self._load_prefs_unlocked()
+            return data
 
     def save_prefs(self, prefs: Dict[str, object]) -> Dict[str, object]:
         if not isinstance(prefs, dict):
             return {"ok": False, "error": "Invalid prefs payload"}
         clean: Dict[str, object] = {}
         with self.lock:
-            existing = self.load_prefs()
+            existing, ok = self._load_prefs_unlocked()
+            if not ok:
+                return {"ok": False, "error": "Failed to read existing .workbench_config.json"}
             clean.update(existing)
             for k, v in prefs.items():
                 if isinstance(k, str) and (isinstance(v, (str, int, float, bool)) or v is None):
                     clean[k] = v
-            self.config_path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._write_config_unlocked(clean)
             if clean.get("_lang") in ("zh", "en"):
                 self.ui_lang = str(clean["_lang"])
             if "cfgLamaDevice" in clean and clean["cfgLamaDevice"]:
@@ -178,7 +231,8 @@ class BatchManager:
                 self.lama_device = dev_pref
                 if self.fix_wb is not None:
                     self.fix_wb.args.lama_device = dev_pref
-        return {"ok": True}
+            rev = self._config_rev
+        return {"ok": True, "config_rev": rev}
 
     def _stamps_dir_key(self, st_dir: Path) -> str:
         return os.path.normcase(str(st_dir.resolve()))
@@ -194,38 +248,51 @@ class BatchManager:
             return set()
         return {str(x) for x in items if isinstance(x, str) and x}
 
-    def _set_disabled_stamps_set(self, st_dir: Path, names: set[str]) -> None:
+    def _update_disabled_stamps(self, st_dir: Path, mutator) -> Tuple[set[str], set[str], int]:
         key = self._stamps_dir_key(st_dir)
         with self.lock:
-            existing = self.load_prefs()
+            existing, ok = self._load_prefs_unlocked()
+            if not ok:
+                raise RuntimeError("Failed to read existing .workbench_config.json; refusing to overwrite")
             raw_map = existing.get("_disabled_stamps")
             new_map: Dict[str, List[str]] = {}
             if isinstance(raw_map, dict):
                 for k, v in raw_map.items():
                     if isinstance(k, str) and isinstance(v, list):
                         new_map[k] = [str(x) for x in v if isinstance(x, str) and x]
-            if names:
-                new_map[key] = sorted(names)
-            else:
-                new_map.pop(key, None)
-            existing["_disabled_stamps"] = new_map
-            self.config_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+            cur_set = set(new_map.get(key, []))
+            updated = set(mutator(set(cur_set)))
+            if updated != cur_set:
+                if updated:
+                    new_map[key] = sorted(updated)
+                else:
+                    new_map.pop(key, None)
+                existing["_disabled_stamps"] = new_map
+                self._write_config_unlocked(existing)
+            return cur_set, updated, self._config_rev
 
     def toggle_stamp_disabled(self, filename: str, disabled: Optional[bool] = None) -> Dict[str, object]:
         fn = _safe_filename(filename)
-        sdir = self.last_dirs["stamps"]
+        with self.lock:
+            sdir = self.last_dirs["stamps"]
         p = (sdir / fn).resolve()
         if not rwb.is_inside_dir(p, sdir) or not p.is_file():
             raise FileNotFoundError(f"Template not found: {fn}")
         exact_name = p.name
         norm_target = os.path.normcase(exact_name)
-        cur_set = self._get_disabled_stamps_set(sdir)
-        is_currently_disabled = any(os.path.normcase(x) == norm_target for x in cur_set)
-        new_state = (not is_currently_disabled) if disabled is None else bool(disabled)
-        updated = {x for x in cur_set if os.path.normcase(x) != norm_target}
-        if new_state:
-            updated.add(exact_name)
-        self._set_disabled_stamps_set(sdir, updated)
+        new_state_box: List[bool] = [False]
+
+        def _mutate(cur_set: set[str]) -> set[str]:
+            is_currently_disabled = any(os.path.normcase(x) == norm_target for x in cur_set)
+            ns = (not is_currently_disabled) if disabled is None else bool(disabled)
+            new_state_box[0] = ns
+            updated = {x for x in cur_set if os.path.normcase(x) != norm_target}
+            if ns:
+                updated.add(exact_name)
+            return updated
+
+        _, _, config_rev = self._update_disabled_stamps(sdir, _mutate)
+        new_state = new_state_box[0]
         if new_state:
             self._append_log(self._tr(
                 f"已禁用模板: {exact_name}（不主动比对，命中时仍可自动生成新模板）",
@@ -240,18 +307,20 @@ class BatchManager:
             "file": exact_name,
             "disabled": new_state,
             "busy": busy,
+            "config_rev": config_rev,
             "stamps": self.list_stamps_info(sdir),
         }
 
     def toggle_all_stamps_disabled(self, disabled: bool) -> Dict[str, object]:
-        sdir = self.last_dirs["stamps"]
+        with self.lock:
+            sdir = self.last_dirs["stamps"]
         all_names: set[str] = set()
         if sdir.is_dir():
             for p in sorted(sdir.iterdir()):
                 if p.is_file() and p.suffix.lower() in rwb.IMAGE_EXTS:
                     all_names.add(p.name)
         target = bool(disabled)
-        self._set_disabled_stamps_set(sdir, all_names if target else set())
+        _, _, config_rev = self._update_disabled_stamps(sdir, lambda _cur: set(all_names) if target else set())
         if target:
             self._append_log(self._tr(
                 f"已全部禁用 {len(all_names)} 个模板（保留文件，不主动比对）",
@@ -269,6 +338,7 @@ class BatchManager:
             "disabled": target,
             "count": len(all_names),
             "busy": busy,
+            "config_rev": config_rev,
             "stamps": self.list_stamps_info(sdir),
         }
 
@@ -676,6 +746,7 @@ class BatchManager:
         dir_stats = self.inspect_dirs()
         in_count = int(dir_stats["input"]["count"])
         out_count = int(dir_stats["output"]["count"])
+        config_rev = self.get_config_rev()
         stamps = self.list_stamps_info(st_dir)
         if has_fix:
             self.ensure_fix_wb(reload=True)
@@ -686,6 +757,7 @@ class BatchManager:
             "input_count": in_count,
             "output_count": out_count,
             "media_rev": rev,
+            "config_rev": config_rev,
             "stamps": stamps,
             "fix_loaded": has_fix,
         }
@@ -774,6 +846,7 @@ class BatchManager:
             dirs = {k: str(v) for k, v in self.last_dirs.items()}
             st_dir = self.last_dirs["stamps"]
         prefs = self.load_prefs()
+        config_rev = self.get_config_rev()
         dir_stats = self.inspect_dirs()
         return {
             "token": self.token,
@@ -782,6 +855,7 @@ class BatchManager:
             "input_count": int(dir_stats["input"]["count"]),
             "output_count": int(dir_stats["output"]["count"]),
             "media_rev": self.media_rev,
+            "config_rev": config_rev,
             "stamps": self.list_stamps_info(st_dir),
             "prefs": prefs,
             "runtime": self.get_runtime_info(),
@@ -845,34 +919,38 @@ class BatchManager:
         fn = _safe_filename(filename)
         if Path(fn).suffix.lower() not in rwb.IMAGE_EXTS:
             raise ValueError("Unsupported image format (.png/.jpg/.webp/.bmp/.tif)")
-        sdir = self.last_dirs["stamps"]
+        with self.lock:
+            sdir = self.last_dirs["stamps"]
         sdir.mkdir(parents=True, exist_ok=True)
         out_p = sdir / fn
         out_p.write_bytes(raw)
         self._stamp_thumb_cache.pop(str(out_p.resolve()), None)
         self._stamp_check_cache.pop(str(out_p.resolve()), None)
-        cur_dis = self._get_disabled_stamps_set(sdir)
         norm_fn = os.path.normcase(fn)
-        if any(os.path.normcase(x) == norm_fn for x in cur_dis):
-            self._set_disabled_stamps_set(sdir, {x for x in cur_dis if os.path.normcase(x) != norm_fn})
+        _, _, config_rev = self._update_disabled_stamps(
+            sdir,
+            lambda cur: {x for x in cur if os.path.normcase(x) != norm_fn},
+        )
         self._append_log(self._tr(f"已上传模板: {fn}", f"Uploaded template: {fn}"))
-        return {"ok": True, "stamps": self.list_stamps_info(sdir)}
+        return {"ok": True, "config_rev": config_rev, "stamps": self.list_stamps_info(sdir)}
 
     def delete_stamp(self, filename: str) -> Dict[str, object]:
         fn = _safe_filename(filename)
-        sdir = self.last_dirs["stamps"]
+        with self.lock:
+            sdir = self.last_dirs["stamps"]
         p = (sdir / fn).resolve()
         if not rwb.is_inside_dir(p, sdir) or not p.is_file():
             raise FileNotFoundError(f"Template not found: {fn}")
         p.unlink()
         self._stamp_thumb_cache.pop(str(p), None)
         self._stamp_check_cache.pop(str(p), None)
-        cur_dis = self._get_disabled_stamps_set(sdir)
         norm_fn = os.path.normcase(p.name)
-        if any(os.path.normcase(x) == norm_fn for x in cur_dis):
-            self._set_disabled_stamps_set(sdir, {x for x in cur_dis if os.path.normcase(x) != norm_fn})
+        _, _, config_rev = self._update_disabled_stamps(
+            sdir,
+            lambda cur: {x for x in cur if os.path.normcase(x) != norm_fn},
+        )
         self._append_log(self._tr(f"已删除模板: {fn}", f"Deleted template: {fn}"))
-        return {"ok": True, "stamps": self.list_stamps_info(sdir)}
+        return {"ok": True, "config_rev": config_rev, "stamps": self.list_stamps_info(sdir)}
 
     def restore_original(self, input_rel: str, output_rel: str = "") -> Dict[str, object]:
         """Replace a processed output file with a verbatim copy of its matching original in input/."""
@@ -2886,6 +2964,8 @@ let lastLogCount = 0;
 let lastResCount = 0;
 let lastDiscoverSeq = 0;
 let lastStampsSeq = 0;
+let lastConfigRev = 0;
+let stampActionChain = Promise.resolve();
 let mediaRev = 1;
 let fixLoaded = false;
 let lastStamps = [];
@@ -3246,7 +3326,7 @@ async function doRefresh(openRel = "", silent = false) {
     renderInCount();
     if (r.dir_stats) renderDirStats(r.dir_stats);
     $("dirBadge").textContent = `in: ${r.input_count} · out: ${r.output_count}`;
-    renderStamps(r.stamps);
+    applyStampsPayload(r);
     renderGallery();
     if (modalIdx >= 0) renderModal();
     if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: openRel }, "*");
@@ -3285,6 +3365,22 @@ function localizeInfo(info) {
     .replace(/\bVLM:\s*no overlay found\b/g, "VLM 未检出叠加文字")
     .replace(/\bno candidate\b/g, "无可用候选")
     .replace(/\bbest=/g, "最高分=");
+}
+
+function applyStampsPayload(payload) {
+  if (!payload || !Array.isArray(payload.stamps)) return false;
+  if (typeof payload.config_rev === "number") {
+    if (payload.config_rev < lastConfigRev) return false;
+    lastConfigRev = payload.config_rev;
+  }
+  renderStamps(payload.stamps);
+  return true;
+}
+
+function enqueueStampMutation(fn) {
+  const next = stampActionChain.then(fn, fn);
+  stampActionChain = next.catch(() => {});
+  return next;
 }
 
 function renderStamps(stamps) {
@@ -3328,28 +3424,41 @@ function renderStamps(stamps) {
       ${st.thumb ? `<img src="${st.thumb}" />` : '<div style="height:50px"></div>'}
       <div class="st-name">${st.name}</div>
       <div class="st-sub">${modeTxt} · ${(st.fill*100).toFixed(1)}%</div>`;
-    d.querySelector(".st-toggle").onclick = async (e) => {
+    d.querySelector(".st-toggle").onclick = (e) => {
       e.stopPropagation();
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
       const nextDis = !isOff;
-      const r = await apiPost("/api/stamp/toggle", { file: st.file, disabled: nextDis });
-      if (r.ok) {
-        renderStamps(r.stamps);
-        checkDirsStatus(true);
-        const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
-        toast(nextDis
-          ? (lang === "en" ? `Disabled ${st.file} (file kept)${suffix}` : `已禁用 ${st.file}（保留文件，不主动比对）${suffix}`)
-          : (lang === "en" ? `Enabled ${st.file}${suffix}` : `已启用 ${st.file}${suffix}`));
-      } else {
-        toast(r.error || "Toggle failed");
-      }
+      enqueueStampMutation(async () => {
+        try {
+          const r = await apiPost("/api/stamp/toggle", { file: st.file, disabled: nextDis });
+          if (r.ok) {
+            applyStampsPayload(r);
+            checkDirsStatus(true);
+            const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
+            toast(nextDis
+              ? (lang === "en" ? `Disabled ${st.file} (file kept)${suffix}` : `已禁用 ${st.file}（保留文件，不主动比对）${suffix}`)
+              : (lang === "en" ? `Enabled ${st.file}${suffix}` : `已启用 ${st.file}${suffix}`));
+          } else {
+            btn.disabled = false;
+            toast(r.error || "Toggle failed");
+          }
+        } catch (err) {
+          btn.disabled = false;
+          toast(err.message || "Toggle failed");
+        }
+      });
     };
-    d.querySelector(".st-del").onclick = async (e) => {
+    d.querySelector(".st-del").onclick = (e) => {
       e.stopPropagation();
       const msg = lang === "en" ? `Delete template ${st.file}?` : `确定删除模板 ${st.file}？`;
       if (!confirm(msg)) return;
-      const r = await apiPost("/api/stamp/delete", { file: st.file });
-      if (r.ok) { renderStamps(r.stamps); checkDirsStatus(true); toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`); }
-      else toast(r.error || "Delete failed");
+      enqueueStampMutation(async () => {
+        const r = await apiPost("/api/stamp/delete", { file: st.file });
+        if (r.ok) { applyStampsPayload(r); checkDirsStatus(true); toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`); }
+        else toast(r.error || "Delete failed");
+      });
     };
     g.appendChild(d);
   }
@@ -3687,14 +3796,14 @@ function applyStatus(s) {
 
   if (typeof s.stamps_updated_seq === "number" && s.stamps_updated_seq > lastStampsSeq) {
     lastStampsSeq = s.stamps_updated_seq;
-    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
+    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok && applyStampsPayload(d)) checkDirsStatus(true); }).catch(() => {});
   }
 
   if (typeof s.discover_done_seq === "number" && s.discover_done_seq > lastDiscoverSeq) {
     const isBoot = lastDiscoverSeq === 0 && !pollTimer;
     lastDiscoverSeq = s.discover_done_seq;
     if (!isBoot) {
-      fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
+      fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok && applyStampsPayload(d)) checkDirsStatus(true); }).catch(() => {});
       const sm = s.discover_summary || {};
       if (sm.ok) {
         const nNew = (sm.saved || []).length;
@@ -3798,10 +3907,12 @@ $("stampUpload").onchange = async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   const rd = new FileReader();
-  rd.onload = async () => {
-    const r = await apiPost("/api/stamp/upload", { file: f.name, data_b64: rd.result });
-    if (r.ok) { renderStamps(r.stamps); checkDirsStatus(true); toast(lang === "en" ? `Uploaded ${f.name}` : `已上传模板 ${f.name}`); }
-    else toast(r.error || "Upload failed");
+  rd.onload = () => {
+    enqueueStampMutation(async () => {
+      const r = await apiPost("/api/stamp/upload", { file: f.name, data_b64: rd.result });
+      if (r.ok) { applyStampsPayload(r); checkDirsStatus(true); toast(lang === "en" ? `Uploaded ${f.name}` : `已上传模板 ${f.name}`); }
+      else toast(r.error || "Upload failed");
+    });
   };
   rd.readAsDataURL(f);
   e.target.value = "";
@@ -3814,21 +3925,23 @@ async function toggleAllStamps(disabled) {
   const btnEn = $("btnEnableAllStamps"), btnDis = $("btnDisableAllStamps");
   if (btnEn) btnEn.disabled = true;
   if (btnDis) btnDis.disabled = true;
-  try {
-    const r = await apiPost("/api/stamp/toggle_all", { disabled: !!disabled });
-    if (!r.ok) return toast(r.error || "Toggle failed");
-    renderStamps(r.stamps);
-    checkDirsStatus(true);
-    const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
-    toast(disabled
-      ? (lang === "en" ? `Disabled all ${r.count} template(s) (files kept)${suffix}` : `已全部禁用 ${r.count} 个模板（保留文件）${suffix}`)
-      : (lang === "en" ? `Enabled all ${r.count} template(s)${suffix}` : `已全部启用 ${r.count} 个模板${suffix}`));
-  } catch (e) {
-    toast(e.message);
-  } finally {
-    if (btnEn) btnEn.disabled = false;
-    if (btnDis) btnDis.disabled = false;
-  }
+  return enqueueStampMutation(async () => {
+    try {
+      const r = await apiPost("/api/stamp/toggle_all", { disabled: !!disabled });
+      if (!r.ok) return toast(r.error || "Toggle failed");
+      applyStampsPayload(r);
+      checkDirsStatus(true);
+      const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
+      toast(disabled
+        ? (lang === "en" ? `Disabled all ${r.count} template(s) (files kept)${suffix}` : `已全部禁用 ${r.count} 个模板（保留文件）${suffix}`)
+        : (lang === "en" ? `Enabled all ${r.count} template(s)${suffix}` : `已全部启用 ${r.count} 个模板${suffix}`));
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      if (btnEn) btnEn.disabled = false;
+      if (btnDis) btnDis.disabled = false;
+    }
+  });
 }
 if ($("btnEnableAllStamps")) $("btnEnableAllStamps").onclick = () => toggleAllStamps(false);
 if ($("btnDisableAllStamps")) $("btnDisableAllStamps").onclick = () => toggleAllStamps(true);
@@ -3979,7 +4092,7 @@ async function runModalReprocess(forceVlm = false) {
       if (gi >= 0) allResults[gi] = r.item;
     }
     if (r.stamps_updated) {
-      fetch("/api/stamps").then((res) => res.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
+      fetch("/api/stamps").then((res) => res.json()).then((d) => { if (d.ok && applyStampsPayload(d)) checkDirsStatus(true); }).catch(() => {});
     }
     renderGallery();
     if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: "" }, "*");
@@ -4071,7 +4184,7 @@ window.addEventListener("message", (e) => {
     mediaRev += 1;
     renderGallery();
   } else if (msg.type === "fix_stamp_added") {
-    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok) { renderStamps(d.stamps); checkDirsStatus(true); } }).catch(() => {});
+    fetch("/api/stamps").then((r) => r.json()).then((d) => { if (d.ok && applyStampsPayload(d)) checkDirsStatus(true); }).catch(() => {});
   }
 });
 
@@ -4135,6 +4248,11 @@ window.addEventListener("message", (e) => {
 })();
 
 (async function boot() {
+  // Restore active main tab immediately before awaiting /api/init to avoid flashing Batch first.
+  const hashTab = location.hash === "#fix" ? "fix" : (location.hash === "#batch" ? "batch" : "");
+  const savedTab = hashTab || localStorage.getItem("wm_main_tab") || "batch";
+  if (savedTab === "fix") switchMainTab("fix");
+
   applySidebarWidth(sidebarW, false);
   loadPrefs();
   applyLang();
@@ -4161,7 +4279,7 @@ window.addEventListener("message", (e) => {
     $("dirStamps").value !== d.dirs.stamps
   );
   if (dirsChanged) checkDirsStatus(true, true);
-  renderStamps(d.stamps);
+  applyStampsPayload(d);
   lastDiscoverSeq = d.status.discover_done_seq || 0;
   lastStampsSeq = d.status.stamps_updated_seq || 0;
   if (d.runtime) renderRuntime(d.runtime, true);
@@ -4171,9 +4289,6 @@ window.addEventListener("message", (e) => {
   }
   applyStatus(d.status);
   if (d.status.running || d.status.discover_running) pollTimer = setInterval(poll, 700);
-  const hashTab = location.hash === "#fix" ? "fix" : (location.hash === "#batch" ? "batch" : "");
-  const savedTab = hashTab || localStorage.getItem("wm_main_tab") || "batch";
-  if (savedTab === "fix") switchMainTab("fix");
 })();
 </script>
 </body>
@@ -4244,7 +4359,8 @@ def make_handler(mgr: BatchManager):
                 self._send_json(HTTPStatus.OK, mgr.get_status())
                 return
             if parsed.path == "/api/stamps":
-                self._send_json(HTTPStatus.OK, {"ok": True, "stamps": mgr.list_stamps_info()})
+                config_rev = mgr.get_config_rev()
+                self._send_json(HTTPStatus.OK, {"ok": True, "config_rev": config_rev, "stamps": mgr.list_stamps_info()})
                 return
             if parsed.path == "/api/media":
                 kind = qs.get("kind", [""])[0]
