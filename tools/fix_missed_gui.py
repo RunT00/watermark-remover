@@ -1376,9 +1376,9 @@ WEB_HTML = r"""<!DOCTYPE html>
     <div class="tool-group">
       <button class="btn tool active" data-tool="stamp" data-i18n-title="tip_stamp" title="Left-click to stamp & repair (1)"><span data-i18n="t_stamp">Stamp</span> <span class="kbd">1</span></button>
       <button class="btn tool" data-tool="brush" data-i18n-title="tip_brush" title="Freehand round brush (2)"><span data-i18n="t_brush">Brush</span> <span class="kbd">2</span></button>
-      <button class="btn tool" data-tool="eraser" data-i18n-title="tip_eraser" title="Erase queued mask strokes (5)"><span data-i18n="t_eraser">Eraser</span> <span class="kbd">5</span></button>
-      <button class="btn tool" data-tool="rect" data-i18n-title="tip_rect" title="Rectangle box repair (3)"><span data-i18n="t_rect">Rect</span> <span class="kbd">3</span></button>
-      <button class="btn tool" data-tool="pan" data-i18n-title="tip_pan" title="Pan canvas (4 / Space)"><span data-i18n="t_pan">Pan</span> <span class="kbd">4</span></button>
+      <button class="btn tool" data-tool="eraser" data-i18n-title="tip_eraser" title="Erase queued mask strokes (3)"><span data-i18n="t_eraser">Eraser</span> <span class="kbd">3</span></button>
+      <button class="btn tool" data-tool="rect" data-i18n-title="tip_rect" title="Rectangle box repair (4)"><span data-i18n="t_rect">Rect</span> <span class="kbd">4</span></button>
+      <button class="btn tool" data-tool="pan" data-i18n-title="tip_pan" title="Pan canvas (5 / Space)"><span data-i18n="t_pan">Pan</span> <span class="kbd">5</span></button>
     </div>
     <div class="sep"></div>
     <button class="btn" id="btnUndo" data-i18n-title="tip_undo" title="Undo (Z)"><span data-i18n="undo">Undo</span> <span class="kbd">Z</span></button>
@@ -1517,7 +1517,7 @@ if (API_BASE) {
 const FIX_I18N = {
   zh: {
     t_stamp: "盖章", t_brush: "笔刷", t_eraser: "橡皮", t_rect: "矩形", t_pan: "抓手",
-    tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_eraser: "擦除队列待修蒙版 (5，自动开启队列模式)", tip_rect: "矩形框选修补 (3)", tip_pan: "抓手平移画布 (4 / 空格)",
+    tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_eraser: "擦除队列待修蒙版 (3，自动开启队列模式)", tip_rect: "矩形框选修补 (4)", tip_pan: "抓手平移画布 (5 / 空格)",
     undo: "撤销", redo: "重做", reset: "重置", cmp: "原图对比", fit: "适应窗口",
     tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "重置到打开时状态 (R)", tip_cmp: "点击切换分屏对比，或按住 \\ 查看原图", tip_fit: "重置缩放居中 (0)",
     save: "保存", save_next: "保存并下一张", tip_save: "保存当前图 (S)", tip_save_next: "保存并下一张 (Enter)", search_ph: "搜索文件名...",
@@ -1560,7 +1560,7 @@ const FIX_I18N = {
   },
   en: {
     t_stamp: "Stamp", t_brush: "Brush", t_eraser: "Eraser", t_rect: "Rect", t_pan: "Pan",
-    tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_eraser: "Erase queued mask strokes (5, enables Queue mode)", tip_rect: "Rectangle box repair (3)", tip_pan: "Pan canvas (4 / Space)",
+    tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_eraser: "Erase queued mask strokes (3, enables Queue mode)", tip_rect: "Rectangle box repair (4)", tip_pan: "Pan canvas (5 / Space)",
     undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
     tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to initial state (R)", tip_cmp: "Toggle split compare, or hold \\ to peek original", tip_fit: "Fit image to window (0)",
     save: "Save", save_next: "Save & Next", tip_save: "Save current image (S)", tip_save_next: "Save and next image (Enter)", search_ph: "Search files...",
@@ -2583,9 +2583,9 @@ window.addEventListener("keydown", (e) => {
   if (k === "\\") { state.holdCompare = true; $("compareLabel").classList.add("show"); render(); return; }
   if (k === "1") setTool("stamp");
   else if (k === "2") setTool("brush");
-  else if (k === "3") setTool("rect");
-  else if (k === "4") setTool("pan");
-  else if (k === "5") setTool("eraser");
+  else if (k === "3") setTool("eraser");
+  else if (k === "4") setTool("rect");
+  else if (k === "5") setTool("pan");
   else if (k === "0") fitView();
   else if (k === "z" || k === "Z") doUndo();
   else if (k === "y" || k === "Y") doRedo();
