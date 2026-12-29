@@ -1376,6 +1376,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     <div class="tool-group">
       <button class="btn tool active" data-tool="stamp" data-i18n-title="tip_stamp" title="Left-click to stamp & repair (1)"><span data-i18n="t_stamp">Stamp</span> <span class="kbd">1</span></button>
       <button class="btn tool" data-tool="brush" data-i18n-title="tip_brush" title="Freehand round brush (2)"><span data-i18n="t_brush">Brush</span> <span class="kbd">2</span></button>
+      <button class="btn tool" data-tool="eraser" data-i18n-title="tip_eraser" title="Erase queued mask strokes (5)"><span data-i18n="t_eraser">Eraser</span> <span class="kbd">5</span></button>
       <button class="btn tool" data-tool="rect" data-i18n-title="tip_rect" title="Rectangle box repair (3)"><span data-i18n="t_rect">Rect</span> <span class="kbd">3</span></button>
       <button class="btn tool" data-tool="pan" data-i18n-title="tip_pan" title="Pan canvas (4 / Space)"><span data-i18n="t_pan">Pan</span> <span class="kbd">4</span></button>
     </div>
@@ -1515,8 +1516,8 @@ if (API_BASE) {
 }
 const FIX_I18N = {
   zh: {
-    t_stamp: "盖章", t_brush: "笔刷", t_rect: "矩形", t_pan: "抓手",
-    tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_rect: "矩形框选修补 (3)", tip_pan: "抓手平移画布 (4 / 空格)",
+    t_stamp: "盖章", t_brush: "笔刷", t_eraser: "橡皮", t_rect: "矩形", t_pan: "抓手",
+    tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_eraser: "擦除队列待修蒙版 (5，自动开启队列模式)", tip_rect: "矩形框选修补 (3)", tip_pan: "抓手平移画布 (4 / 空格)",
     undo: "撤销", redo: "重做", reset: "重置", cmp: "原图对比", fit: "适应窗口",
     tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "重置到打开时状态 (R)", tip_cmp: "点击切换分屏对比，或按住 \\ 查看原图", tip_fit: "重置缩放居中 (0)",
     save: "保存", save_next: "保存并下一张", tip_save: "保存当前图 (S)", tip_save_next: "保存并下一张 (Enter)", search_ph: "搜索文件名...",
@@ -1546,6 +1547,7 @@ const FIX_I18N = {
     prompt_stamp_name: "输入新模板名称（将提取为透明 PNG 并存入 stamps/）：",
     msg_crop_fail: "提取失败", msg_save_stamp_fail: "保存模板失败: ",
     msg_queue_on: "已开启队列模式 (按 Space 执行)", msg_queue_off: "已切换为即时修补模式",
+    msg_eraser_queue: "已自动开启队列模式：橡皮擦用于擦除待修蒙版",
     msg_crop_mode: "框选模式：在图上拖拉矩形框住新水印，松开即可提取并存入 stamps/",
     confirm_shutdown: "确定停止本地工作台服务吗？（未保存的改动会丢失）",
     msg_shutdown_done: "服务已关闭，可以关闭本标签页。",
@@ -1557,8 +1559,8 @@ const FIX_I18N = {
     tip_resize_right: "左右拖拽调整右侧栏宽度（双击恢复默认）",
   },
   en: {
-    t_stamp: "Stamp", t_brush: "Brush", t_rect: "Rect", t_pan: "Pan",
-    tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_rect: "Rectangle box repair (3)", tip_pan: "Pan canvas (4 / Space)",
+    t_stamp: "Stamp", t_brush: "Brush", t_eraser: "Eraser", t_rect: "Rect", t_pan: "Pan",
+    tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_eraser: "Erase queued mask strokes (5, enables Queue mode)", tip_rect: "Rectangle box repair (3)", tip_pan: "Pan canvas (4 / Space)",
     undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
     tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to initial state (R)", tip_cmp: "Toggle split compare, or hold \\ to peek original", tip_fit: "Fit image to window (0)",
     save: "Save", save_next: "Save & Next", tip_save: "Save current image (S)", tip_save_next: "Save and next image (Enter)", search_ph: "Search files...",
@@ -1588,6 +1590,7 @@ const FIX_I18N = {
     prompt_stamp_name: "New template name (saved as transparent PNG in stamps/):",
     msg_crop_fail: "Extraction failed", msg_save_stamp_fail: "Failed to save template: ",
     msg_queue_on: "Queue mode ON (press Space to apply)", msg_queue_off: "Instant repair mode ON",
+    msg_eraser_queue: "Queue mode enabled: use Eraser to remove pending mask strokes",
     msg_crop_mode: "Crop mode: drag a box over the new watermark to extract & save into stamps/",
     confirm_shutdown: "Stop the local workbench server? (Unsaved changes will be lost)",
     msg_shutdown_done: "Server stopped. You can close this tab.",
@@ -1887,25 +1890,47 @@ function buildDisplayProxy(imgEl, w, h) {
 
 function clearPendingMask() {
   if (!state.curr) return;
+  clearTimeout(_queueUiTimer); _queueUiTimer = 0;
   state.maskCtx.clearRect(0, 0, state.maskCanvas.width, state.maskCanvas.height);
   state.hasMask = false;
-  updateQueueUI();
+  updateQueueUI(0);
   scheduleRender();
 }
+const _pxCountCanvas = document.createElement("canvas");
+const _pxCountCtx = _pxCountCanvas.getContext("2d", { willReadFrequently: true });
 function countMaskPixels() {
-  if (!state.hasMask || !state.curr) return 0;
+  if (!state.hasMask || !state.curr || !_pxCountCtx) return 0;
   const mw = state.maskCanvas.width, mh = state.maskCanvas.height;
-  const d = state.maskCtx.getImageData(0, 0, mw, mh).data;
+  const s = Math.min(1.0, 256 / Math.max(mw, mh, 1));
+  const cw = Math.max(1, Math.round(mw * s));
+  const ch = Math.max(1, Math.round(mh * s));
+  if (_pxCountCanvas.width !== cw) _pxCountCanvas.width = cw;
+  if (_pxCountCanvas.height !== ch) _pxCountCanvas.height = ch;
+  _pxCountCtx.clearRect(0, 0, cw, ch);
+  _pxCountCtx.drawImage(state.maskCanvas, 0, 0, cw, ch);
+  const d = _pxCountCtx.getImageData(0, 0, cw, ch).data;
   let c = 0;
   for (let i = 3; i < d.length; i += 4) if (d[i] > 20) c++;
-  const ms = state.maskScale || 1.0;
-  return Math.round(c / (ms * ms));
+  if (c === 0) return 0;
+  const fullScale = (state.maskScale || 1.0) * s;
+  return Math.round(c / (fullScale * fullScale));
 }
-function updateQueueUI() {
+let _queueUiTimer = 0;
+function scheduleUpdateQueueUI() {
+  clearTimeout(_queueUiTimer);
+  _queueUiTimer = setTimeout(() => {
+    _queueUiTimer = 0;
+    const est = state.hasMask ? countMaskPixels() : 0;
+    if (state.hasMask && est === 0) state.hasMask = false;
+    updateQueueUI(est);
+  }, 60);
+}
+function updateQueueUI(precomputedPx = null) {
   const show = state.queueMode || state.hasMask;
   $("btnFlush").style.display = show ? "" : "none";
   $("btnClearQueue").style.display = show ? "" : "none";
-  $("queuePx").textContent = state.hasMask ? countMaskPixels().toLocaleString() : "0";
+  const px = precomputedPx !== null ? precomputedPx : (state.hasMask ? countMaskPixels() : 0);
+  $("queuePx").textContent = px > 0 ? px.toLocaleString() : "0";
 }
 
 function render() {
@@ -2021,13 +2046,17 @@ function render() {
       ctx.moveTo(sc.x - 8, sc.y); ctx.lineTo(sc.x + 8, sc.y);
       ctx.moveTo(sc.x, sc.y - 8); ctx.lineTo(sc.x, sc.y + 8);
       ctx.stroke();
-    } else if (state.tool === "brush" || (state.drawing && state.drawTool === "brush")) {
+    } else if (state.tool === "brush" || state.tool === "eraser" || (state.drawing && (state.drawTool === "brush" || state.drawTool === "eraser"))) {
       const sc = imgToScreen(cp.x, cp.y);
-      ctx.strokeStyle = "#4ade80";
+      const isEr = state.tool === "eraser" || (state.drawing && state.drawTool === "eraser");
+      ctx.save();
+      ctx.strokeStyle = isEr ? "#fb7185" : "#4ade80";
       ctx.lineWidth = 1.5;
+      if (isEr) ctx.setLineDash([4, 3]);
       ctx.beginPath();
       ctx.arc(sc.x, sc.y, state.brushRadius * state.zoom, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.restore();
     }
   }
 }
@@ -2111,10 +2140,15 @@ function selectStamp(i) {
 }
 
 function setTool(t) {
+  if (t === "eraser" && !state.queueMode) {
+    state.queueMode = true;
+    syncControls();
+    toast(ft("msg_eraser_queue"));
+  }
   state.tool = t;
   document.querySelectorAll(".btn.tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === t));
   if (t !== "crop_stamp" && $("btnCropStamp")) $("btnCropStamp").classList.remove("active");
-  canvas.style.cursor = t === "pan" ? "grab" : (t === "brush" ? "none" : "crosshair");
+  canvas.style.cursor = t === "pan" ? "grab" : ((t === "brush" || t === "eraser") ? "none" : "crosshair");
   render();
 }
 
@@ -2193,8 +2227,10 @@ async function doAutoFit() {
   }
 }
 
-function drawBrushSegment(tCtx, p1, p2) {
+function drawBrushSegment(tCtx, p1, p2, erase = false) {
   const ms = state.maskScale || 1.0;
+  tCtx.save();
+  if (erase) tCtx.globalCompositeOperation = "destination-out";
   tCtx.strokeStyle = "#22c55e";
   tCtx.fillStyle = "#22c55e";
   tCtx.lineWidth = Math.max(2, state.brushRadius * 2 * ms);
@@ -2204,6 +2240,7 @@ function drawBrushSegment(tCtx, p1, p2) {
   tCtx.moveTo(p1.x * ms, p1.y * ms);
   tCtx.lineTo(p2.x * ms, p2.y * ms);
   tCtx.stroke();
+  tCtx.restore();
 }
 
 function drawRectOnMask(tCtx, p1, p2) {
@@ -2359,14 +2396,19 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
 
-  // Right drag always draws (brush or rect)
+  // Right drag always draws (brush, eraser, or rect)
   const isRight = e.button === 2;
-  if (isRight || (e.button === 0 && (state.tool === "brush" || state.tool === "rect" || state.tool === "crop_stamp"))) {
+  if (isRight || (e.button === 0 && (state.tool === "brush" || state.tool === "eraser" || state.tool === "rect" || state.tool === "crop_stamp"))) {
     state.drawing = true;
-    state.drawTool = (!isRight && state.tool === "crop_stamp") ? "crop_stamp" : ((state.tool === "rect") ? "rect" : "brush");
+    state.drawTool = (!isRight && state.tool === "crop_stamp")
+      ? "crop_stamp"
+      : ((!isRight && state.tool === "eraser") ? "eraser" : ((state.tool === "rect") ? "rect" : "brush"));
     const cpt = { x: Math.max(0, Math.min(state.curr.w - 1, pt.x)), y: Math.max(0, Math.min(state.curr.h - 1, pt.y)) };
     if (state.drawTool === "rect" || state.drawTool === "crop_stamp") {
       state.rectStart = cpt; state.rectEnd = cpt;
+    } else if (state.drawTool === "eraser") {
+      state.lastPt = cpt;
+      if (state.hasMask) drawBrushSegment(state.maskCtx, cpt, cpt, true);
     } else {
       state.lastPt = cpt;
       if (!state.queueMode) {
@@ -2411,6 +2453,9 @@ window.addEventListener("mousemove", (e) => {
     const cpt = { x: Math.max(0, Math.min(state.curr.w - 1, pt.x)), y: Math.max(0, Math.min(state.curr.h - 1, pt.y)) };
     if (state.drawTool === "rect" || state.drawTool === "crop_stamp") {
       state.rectEnd = cpt;
+    } else if (state.drawTool === "eraser") {
+      if (state.hasMask) drawBrushSegment(state.maskCtx, state.lastPt || cpt, cpt, true);
+      state.lastPt = cpt;
     } else {
       const targetCtx = state.queueMode ? state.maskCtx : state.tmpCtx;
       drawBrushSegment(targetCtx, state.lastPt || cpt, cpt);
@@ -2428,7 +2473,7 @@ window.addEventListener("mouseup", async () => {
   if (state.draggingSplit) { state.draggingSplit = false; return; }
   if (state.panning) {
     state.panning = false;
-    canvas.style.cursor = state.tool === "pan" || state.spaceHeld ? "grab" : (state.tool === "brush" ? "none" : "crosshair");
+    canvas.style.cursor = state.tool === "pan" || state.spaceHeld ? "grab" : ((state.tool === "brush" || state.tool === "eraser") ? "none" : "crosshair");
     return;
   }
   if (!state.drawing) return;
@@ -2489,10 +2534,14 @@ window.addEventListener("mouseup", async () => {
       await applyMaskCanvas(state.tmpCanvas, ft("lbl_rect"));
       state.tmpCtx.clearRect(0, 0, state.tmpCanvas.width, state.tmpCanvas.height);
     }
+  } else if (state.drawTool === "eraser") {
+    state.lastPt = null;
+    scheduleUpdateQueueUI();
+    scheduleRender();
   } else if (state.drawTool === "brush") {
     state.lastPt = null;
     if (state.queueMode) {
-      updateQueueUI();
+      scheduleUpdateQueueUI();
       scheduleRender();
     } else {
       await applyMaskCanvas(state.tmpCanvas, ft("lbl_brush"));
@@ -2536,6 +2585,7 @@ window.addEventListener("keydown", (e) => {
   else if (k === "2") setTool("brush");
   else if (k === "3") setTool("rect");
   else if (k === "4") setTool("pan");
+  else if (k === "5") setTool("eraser");
   else if (k === "0") fitView();
   else if (k === "z" || k === "Z") doUndo();
   else if (k === "y" || k === "Y") doRedo();
@@ -2546,7 +2596,7 @@ window.addEventListener("keydown", (e) => {
   else if (k === "a" || k === "A") { state.autoSnap = !state.autoSnap; syncControls(); }
   else if (k === "c" || k === "C") { state.close = !state.close; syncControls(); scheduleStampMask(); }
   else if (k === "d" || k === "D") { state.dilate = (state.dilate + 1) % 7; syncControls(); scheduleStampMask(); }
-  else if (k === "m" || k === "M") { state.queueMode = !state.queueMode; if (!state.queueMode) clearPendingMask(); syncControls(); toast(state.queueMode ? ft("msg_queue_on") : ft("msg_queue_off")); }
+  else if (k === "m" || k === "M") { state.queueMode = !state.queueMode; if (!state.queueMode) { clearPendingMask(); if (state.tool === "eraser") setTool("brush"); } syncControls(); toast(state.queueMode ? ft("msg_queue_on") : ft("msg_queue_off")); }
   else if (k === "q") { state.angle = Math.max(-45, state.angle - 1); syncControls(); scheduleStampMask(); }
   else if (k === "Q") { state.angle = Math.max(-45, state.angle - 5); syncControls(); scheduleStampMask(); }
   else if (k === "e") { state.angle = Math.min(45, state.angle + 1); syncControls(); scheduleStampMask(); }
@@ -2680,7 +2730,7 @@ bindSliderPair("rngBrush", "numBrush", 3, 80, true, (v) => { state.brushRadius =
 })();
 $("chkClose").onchange = (e) => { state.close = e.target.checked; scheduleStampMask(); };
 $("chkSnap").onchange = (e) => { state.autoSnap = e.target.checked; };
-$("chkQueue").onchange = (e) => { state.queueMode = e.target.checked; if (!state.queueMode) clearPendingMask(); syncControls(); };
+$("chkQueue").onchange = (e) => { state.queueMode = e.target.checked; if (!state.queueMode) { clearPendingMask(); if (state.tool === "eraser") setTool("brush"); } syncControls(); };
 
 // Init & reload support
 async function bootInit(keepView = false) {
