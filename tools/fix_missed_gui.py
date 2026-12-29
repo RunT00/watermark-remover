@@ -1691,7 +1691,7 @@ const state = {
   draggingSplit: false,
   busy: false,
 };
-state.maskCtx = state.maskCanvas.getContext("2d", { willReadFrequently: true });
+state.maskCtx = state.maskCanvas.getContext("2d");
 state.tmpCtx = state.tmpCanvas.getContext("2d");
 
 const $ = (id) => document.getElementById(id);
@@ -1745,15 +1745,15 @@ function fitView() {
   const r = vp.getBoundingClientRect();
   const tw = state.curr.w + state.margin * 2;
   const th = state.curr.h + state.margin * 2;
-  state.zoom = Math.max(0.15, Math.min(2.0, (r.width - 20) / tw, (r.height - 20) / th));
+  state.zoom = Math.max(0.02, Math.min(2.0, (r.width - 20) / tw, (r.height - 20) / th));
   state.cx = state.curr.w / 2;
   state.cy = state.curr.h / 2;
   updateStatus();
-  render();
+  scheduleRender();
 }
 function setZoomCentered(newZ, anchorX = null, anchorY = null) {
   if (!state.curr) return;
-  newZ = Math.max(0.15, Math.min(8.0, newZ));
+  newZ = Math.max(0.02, Math.min(8.0, newZ));
   if (anchorX !== null && anchorY !== null) {
     const ratio = state.zoom / newZ;
     state.zoom = newZ;
@@ -1763,8 +1763,9 @@ function setZoomCentered(newZ, anchorX = null, anchorY = null) {
     state.zoom = newZ;
   }
   clampView();
+  markInteracting();
   updateStatus();
-  render();
+  scheduleRender();
 }
 function clampView() {
   if (!state.curr) return;
@@ -1820,14 +1821,44 @@ async function fetchStampMask() {
 }
 
 const MAX_MASK_SIDE = 2560;
-const MAX_DISP_SIDE = 2560;
+const MAX_DISP_SIDE = 2048;
 let _renderRaf = 0;
+let _sharpTimer = 0;
+let _fastRender = false;
+function markInteracting() {
+  _fastRender = true;
+  clearTimeout(_sharpTimer);
+  _sharpTimer = setTimeout(() => {
+    _fastRender = false;
+    scheduleRender();
+  }, 110);
+}
 function scheduleRender() {
   if (_renderRaf) return;
   _renderRaf = requestAnimationFrame(() => {
     _renderRaf = 0;
     render();
   });
+}
+function drawImageClipped(targetCtx, srcEl, imgW, imgH, vw, vh) {
+  if (!srcEl) return;
+  const swFull = srcEl.naturalWidth || srcEl.width || 0;
+  const shFull = srcEl.naturalHeight || srcEl.height || 0;
+  if (!swFull || !shFull || !imgW || !imgH) return;
+  const ix1 = Math.max(0, state.cx - (vw / 2) / state.zoom);
+  const iy1 = Math.max(0, state.cy - (vh / 2) / state.zoom);
+  const ix2 = Math.min(imgW, state.cx + (vw / 2) / state.zoom);
+  const iy2 = Math.min(imgH, state.cy + (vh / 2) / state.zoom);
+  if (ix2 <= ix1 || iy2 <= iy1) return;
+  const sx = (ix1 / imgW) * swFull;
+  const sy = (iy1 / imgH) * shFull;
+  const sw = ((ix2 - ix1) / imgW) * swFull;
+  const sh = ((iy2 - iy1) / imgH) * shFull;
+  const dx = (ix1 - state.cx) * state.zoom + vw / 2;
+  const dy = (iy1 - state.cy) * state.zoom + vh / 2;
+  const dw = (ix2 - ix1) * state.zoom;
+  const dh = (iy2 - iy1) * state.zoom;
+  targetCtx.drawImage(srcEl, sx, sy, sw, sh, dx, dy, dw, dh);
 }
 function resetMaskCanvases(w, h) {
   const maxDim = Math.max(w || 1, h || 1);
@@ -1905,12 +1936,13 @@ function render() {
   // Crisp image scaling when zoomed in
   ctx.imageSmoothingEnabled = state.zoom < 2.2;
 
-  // Base image (or hold-compare original), using display proxy when zoomed out for 60fps
+  // Always clip source rect to the visible viewport; use <=2048px proxy while actively zooming/dragging/brushing
+  const preferProxy = _fastRender || useDispProxy;
   const useOrigFull = state.holdCompare && state.origImgEl;
   const baseEl = useOrigFull
-    ? ((useDispProxy && state.origDispEl) || state.origImgEl)
-    : ((useDispProxy && state.currDispEl) || state.currImgEl);
-  ctx.drawImage(baseEl, tl.x, tl.y, drawW, drawH);
+    ? ((preferProxy && state.origDispEl) || state.origImgEl)
+    : ((preferProxy && state.currDispEl) || state.currImgEl);
+  drawImageClipped(ctx, baseEl, W, H, vw, vh);
 
   // Split-screen compare mode
   if (state.splitCompare && !state.holdCompare && state.origImgEl) {
@@ -1919,8 +1951,8 @@ function render() {
     ctx.beginPath();
     ctx.rect(0, 0, sx, vh);
     ctx.clip();
-    const origEl = (useDispProxy && state.origDispEl) || state.origImgEl;
-    ctx.drawImage(origEl, tl.x, tl.y, drawW, drawH);
+    const origEl = (preferProxy && state.origDispEl) || state.origImgEl;
+    drawImageClipped(ctx, origEl, W, H, vw, vh);
     ctx.restore();
     ctx.strokeStyle = "#3b82f6";
     ctx.lineWidth = 2;
@@ -1946,14 +1978,14 @@ function render() {
   if (state.hasMask) {
     ctx.save();
     ctx.globalAlpha = 0.52;
-    ctx.drawImage(state.maskCanvas, tl.x, tl.y, drawW, drawH);
+    drawImageClipped(ctx, state.maskCanvas, W, H, vw, vh);
     ctx.restore();
   }
   // Active instant brush stroke overlay
   if (state.drawing && state.drawTool === "brush" && !state.queueMode) {
     ctx.save();
     ctx.globalAlpha = 0.55;
-    ctx.drawImage(state.tmpCanvas, tl.x, tl.y, drawW, drawH);
+    drawImageClipped(ctx, state.tmpCanvas, W, H, vw, vh);
     ctx.restore();
   }
   // Active rect preview
@@ -2362,6 +2394,7 @@ window.addEventListener("mousemove", (e) => {
 
   if (state.draggingSplit) {
     state.splitPos = Math.max(0.05, Math.min(0.95, pt.sx / pt.vw));
+    markInteracting();
     scheduleRender();
     return;
   }
@@ -2369,10 +2402,12 @@ window.addEventListener("mousemove", (e) => {
     state.cx = state.panStartCx - (e.clientX - state.panStartX) / state.zoom;
     state.cy = state.panStartCy - (e.clientY - state.panStartY) / state.zoom;
     clampView();
+    markInteracting();
     scheduleRender();
     return;
   }
   if (state.drawing) {
+    markInteracting();
     const cpt = { x: Math.max(0, Math.min(state.curr.w - 1, pt.x)), y: Math.max(0, Math.min(state.curr.h - 1, pt.y)) };
     if (state.drawTool === "rect" || state.drawTool === "crop_stamp") {
       state.rectEnd = cpt;
@@ -2382,7 +2417,10 @@ window.addEventListener("mousemove", (e) => {
       state.lastPt = cpt;
       if (state.queueMode) state.hasMask = true;
     }
+    scheduleRender();
+    return;
   }
+  if (e.target !== canvas) return;
   scheduleRender();
 });
 
