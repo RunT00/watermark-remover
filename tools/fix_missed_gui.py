@@ -1658,13 +1658,16 @@ const state = {
   cursorImg: null,
   currImgEl: null,
   origImgEl: null,
+  currDispEl: null,
+  origDispEl: null,
   stampMaskEl: null,
   stampMaskW: 0,
   stampMaskH: 0,
   stampMaskKey: "",
-  // Pending mask (full image res offscreen canvas)
+  // Pending mask (capped offscreen canvas scaled via maskScale for smooth drawing on huge images)
   maskCanvas: document.createElement("canvas"),
   maskCtx: null,
+  maskScale: 1.0,
   hasMask: false,
   // Temp brush stroke for INSTANT mode
   tmpCanvas: document.createElement("canvas"),
@@ -1816,19 +1819,56 @@ async function fetchStampMask() {
   render();
 }
 
+const MAX_MASK_SIDE = 2560;
+const MAX_DISP_SIDE = 2560;
+let _renderRaf = 0;
+function scheduleRender() {
+  if (_renderRaf) return;
+  _renderRaf = requestAnimationFrame(() => {
+    _renderRaf = 0;
+    render();
+  });
+}
+function resetMaskCanvases(w, h) {
+  const maxDim = Math.max(w || 1, h || 1);
+  const ms = Math.min(1.0, MAX_MASK_SIDE / maxDim);
+  state.maskScale = ms;
+  const mw = Math.max(1, Math.round((w || 1) * ms));
+  const mh = Math.max(1, Math.round((h || 1) * ms));
+  state.maskCanvas.width = mw;
+  state.maskCanvas.height = mh;
+  state.tmpCanvas.width = mw;
+  state.tmpCanvas.height = mh;
+  state.hasMask = false;
+}
+function buildDisplayProxy(imgEl, w, h) {
+  if (!imgEl || Math.max(w || 0, h || 0) <= MAX_DISP_SIDE) return null;
+  const s = MAX_DISP_SIDE / Math.max(w, h);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * s));
+  c.height = Math.max(1, Math.round(h * s));
+  const cx = c.getContext("2d");
+  if (!cx) return null;
+  cx.imageSmoothingEnabled = true;
+  cx.drawImage(imgEl, 0, 0, c.width, c.height);
+  return c;
+}
+
 function clearPendingMask() {
   if (!state.curr) return;
-  state.maskCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+  state.maskCtx.clearRect(0, 0, state.maskCanvas.width, state.maskCanvas.height);
   state.hasMask = false;
   updateQueueUI();
-  render();
+  scheduleRender();
 }
 function countMaskPixels() {
   if (!state.hasMask || !state.curr) return 0;
-  const d = state.maskCtx.getImageData(0, 0, state.curr.w, state.curr.h).data;
+  const mw = state.maskCanvas.width, mh = state.maskCanvas.height;
+  const d = state.maskCtx.getImageData(0, 0, mw, mh).data;
   let c = 0;
   for (let i = 3; i < d.length; i += 4) if (d[i] > 20) c++;
-  return c;
+  const ms = state.maskScale || 1.0;
+  return Math.round(c / (ms * ms));
 }
 function updateQueueUI() {
   const show = state.queueMode || state.hasMask;
@@ -1838,6 +1878,7 @@ function updateQueueUI() {
 }
 
 function render() {
+  if (_renderRaf) { cancelAnimationFrame(_renderRaf); _renderRaf = 0; }
   const r = vp.getBoundingClientRect();
   const vw = r.width, vh = r.height;
   ctx.clearRect(0, 0, vw, vh);
@@ -1848,6 +1889,7 @@ function render() {
   const W = state.curr.w, H = state.curr.h;
   const tl = imgToScreen(0, 0);
   const drawW = W * state.zoom, drawH = H * state.zoom;
+  const useDispProxy = Math.max(drawW, drawH) <= MAX_DISP_SIDE;
 
   // Outer margin guide box
   const m = state.margin;
@@ -1863,9 +1905,12 @@ function render() {
   // Crisp image scaling when zoomed in
   ctx.imageSmoothingEnabled = state.zoom < 2.2;
 
-  // Base image (or hold-compare original)
+  // Base image (or hold-compare original), using display proxy when zoomed out for 60fps
   const useOrigFull = state.holdCompare && state.origImgEl;
-  ctx.drawImage(useOrigFull ? state.origImgEl : state.currImgEl, tl.x, tl.y, drawW, drawH);
+  const baseEl = useOrigFull
+    ? ((useDispProxy && state.origDispEl) || state.origImgEl)
+    : ((useDispProxy && state.currDispEl) || state.currImgEl);
+  ctx.drawImage(baseEl, tl.x, tl.y, drawW, drawH);
 
   // Split-screen compare mode
   if (state.splitCompare && !state.holdCompare && state.origImgEl) {
@@ -1874,7 +1919,8 @@ function render() {
     ctx.beginPath();
     ctx.rect(0, 0, sx, vh);
     ctx.clip();
-    ctx.drawImage(state.origImgEl, tl.x, tl.y, drawW, drawH);
+    const origEl = (useDispProxy && state.origDispEl) || state.origImgEl;
+    ctx.drawImage(origEl, tl.x, tl.y, drawW, drawH);
     ctx.restore();
     ctx.strokeStyle = "#3b82f6";
     ctx.lineWidth = 2;
@@ -2058,12 +2104,15 @@ function syncControls() {
 async function refreshCurrImages(resetOrig = false) {
   const v = state.curr.version;
   state.currImgEl = await loadImageEl(apiUrl(`/api/image/curr?v=${v}`));
+  state.currDispEl = buildDisplayProxy(state.currImgEl, state.curr.w, state.curr.h);
   if (resetOrig || !state.origImgEl) {
     if (state.curr.undo_count === 0 && !state.curr.dirty) {
-      // Unmodified image: reuse already-loaded currImgEl instead of transferring/decoding a second copy
+      // Unmodified image: reuse already-loaded currImgEl & display proxy
       state.origImgEl = state.currImgEl;
+      state.origDispEl = state.currDispEl;
     } else {
       state.origImgEl = await loadImageEl(apiUrl(`/api/image/orig?idx=${state.curr.idx}&t=${Date.now()}`));
+      state.origDispEl = buildDisplayProxy(state.origImgEl, state.curr.w, state.curr.h);
     }
   }
 }
@@ -2076,10 +2125,7 @@ async function switchImage(idx) {
   setBusy(true, ft("busy_load"));
   try {
     state.curr = await apiPost("/api/load_image", { idx });
-    state.maskCanvas.width = state.curr.w;
-    state.maskCanvas.height = state.curr.h;
-    state.tmpCanvas.width = state.curr.w;
-    state.tmpCanvas.height = state.curr.h;
+    resetMaskCanvases(state.curr.w, state.curr.h);
     clearPendingMask();
     await refreshCurrImages(true);
     fitView();
@@ -2116,22 +2162,24 @@ async function doAutoFit() {
 }
 
 function drawBrushSegment(tCtx, p1, p2) {
+  const ms = state.maskScale || 1.0;
   tCtx.strokeStyle = "#22c55e";
   tCtx.fillStyle = "#22c55e";
-  tCtx.lineWidth = state.brushRadius * 2;
+  tCtx.lineWidth = Math.max(2, state.brushRadius * 2 * ms);
   tCtx.lineCap = "round";
   tCtx.lineJoin = "round";
   tCtx.beginPath();
-  tCtx.moveTo(p1.x, p1.y);
-  tCtx.lineTo(p2.x, p2.y);
+  tCtx.moveTo(p1.x * ms, p1.y * ms);
+  tCtx.lineTo(p2.x * ms, p2.y * ms);
   tCtx.stroke();
 }
 
 function drawRectOnMask(tCtx, p1, p2) {
-  const x1 = Math.max(0, Math.min(state.curr.w, Math.min(p1.x, p2.x)));
-  const y1 = Math.max(0, Math.min(state.curr.h, Math.min(p1.y, p2.y)));
-  const x2 = Math.max(0, Math.min(state.curr.w, Math.max(p1.x, p2.x)));
-  const y2 = Math.max(0, Math.min(state.curr.h, Math.max(p1.y, p2.y)));
+  const ms = state.maskScale || 1.0;
+  const x1 = Math.max(0, Math.min(state.curr.w, Math.min(p1.x, p2.x))) * ms;
+  const y1 = Math.max(0, Math.min(state.curr.h, Math.min(p1.y, p2.y))) * ms;
+  const x2 = Math.max(0, Math.min(state.curr.w, Math.max(p1.x, p2.x))) * ms;
+  const y2 = Math.max(0, Math.min(state.curr.h, Math.max(p1.y, p2.y))) * ms;
   if (x2 > x1 && y2 > y1) {
     tCtx.fillStyle = "#22c55e";
     tCtx.fillRect(x1, y1, x2 - x1, y2 - y1);
@@ -2171,10 +2219,11 @@ async function handleStampClick(ix, iy) {
       close: state.close, auto_snap: state.autoSnap, heal: false,
     });
     if (state.stampMaskEl) {
+      const ms = state.maskScale || 1.0;
       const mw = state.stampMaskW || state.stampMaskEl.width;
       const mh = state.stampMaskH || state.stampMaskEl.height;
       state.maskCtx.save();
-      state.maskCtx.drawImage(state.stampMaskEl, r.tx - mw / 2, r.ty - mh / 2, mw, mh);
+      state.maskCtx.drawImage(state.stampMaskEl, (r.tx - mw / 2) * ms, (r.ty - mh / 2) * ms, mw * ms, mh * ms);
       state.maskCtx.restore();
       state.hasMask = true;
       updateQueueUI();
@@ -2289,14 +2338,14 @@ canvas.addEventListener("mousedown", (e) => {
     } else {
       state.lastPt = cpt;
       if (!state.queueMode) {
-        state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+        state.tmpCtx.clearRect(0, 0, state.tmpCanvas.width, state.tmpCanvas.height);
         drawBrushSegment(state.tmpCtx, cpt, cpt);
       } else {
         drawBrushSegment(state.maskCtx, cpt, cpt);
         state.hasMask = true;
       }
     }
-    render();
+    scheduleRender();
     return;
   }
 
@@ -2313,14 +2362,14 @@ window.addEventListener("mousemove", (e) => {
 
   if (state.draggingSplit) {
     state.splitPos = Math.max(0.05, Math.min(0.95, pt.sx / pt.vw));
-    render();
+    scheduleRender();
     return;
   }
   if (state.panning) {
     state.cx = state.panStartCx - (e.clientX - state.panStartX) / state.zoom;
     state.cy = state.panStartCy - (e.clientY - state.panStartY) / state.zoom;
     clampView();
-    render();
+    scheduleRender();
     return;
   }
   if (state.drawing) {
@@ -2334,7 +2383,7 @@ window.addEventListener("mousemove", (e) => {
       if (state.queueMode) state.hasMask = true;
     }
   }
-  render();
+  scheduleRender();
 });
 
 window.addEventListener("mouseup", async () => {
@@ -2397,24 +2446,24 @@ window.addEventListener("mouseup", async () => {
       updateQueueUI();
       render();
     } else {
-      state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+      state.tmpCtx.clearRect(0, 0, state.tmpCanvas.width, state.tmpCanvas.height);
       drawRectOnMask(state.tmpCtx, p1, p2);
       await applyMaskCanvas(state.tmpCanvas, ft("lbl_rect"));
-      state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+      state.tmpCtx.clearRect(0, 0, state.tmpCanvas.width, state.tmpCanvas.height);
     }
   } else if (state.drawTool === "brush") {
     state.lastPt = null;
     if (state.queueMode) {
       updateQueueUI();
-      render();
+      scheduleRender();
     } else {
       await applyMaskCanvas(state.tmpCanvas, ft("lbl_brush"));
-      state.tmpCtx.clearRect(0, 0, state.curr.w, state.curr.h);
+      state.tmpCtx.clearRect(0, 0, state.tmpCanvas.width, state.tmpCanvas.height);
     }
   }
 });
 
-canvas.addEventListener("mouseleave", () => { state.cursorImg = null; render(); });
+canvas.addEventListener("mouseleave", () => { state.cursorImg = null; scheduleRender(); });
 
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
@@ -2621,10 +2670,7 @@ async function bootInit(keepView = false) {
   renderStamps();
   renderImageList();
 
-  state.maskCanvas.width = state.curr.w;
-  state.maskCanvas.height = state.curr.h;
-  state.tmpCanvas.width = state.curr.w;
-  state.tmpCanvas.height = state.curr.h;
+  resetMaskCanvases(state.curr.w, state.curr.h);
   clearPendingMask();
   await Promise.all([refreshCurrImages(true), fetchStampMask()]);
   resizeCanvas();
