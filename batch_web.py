@@ -2735,7 +2735,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .st-item {
     position: relative; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
     padding: 6px; display: flex; flex-direction: column; gap: 4px; align-items: center;
-    min-width: 0; overflow: hidden; transition: .12s;
+    min-width: 0; overflow: hidden; transition: .12s; cursor: pointer;
   }
   .st-item:hover { border-color: var(--border-hi); }
   .st-item.disabled { background: #090c11; border-style: dashed; border-color: #475569; }
@@ -2790,6 +2790,29 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .dup-member-sub { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .dup-tag { font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(34, 197, 94, .2); color: #86efac; flex-shrink: 0; }
   .dup-tag.off { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+  .st-prev-stage {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    padding: 24px; border-radius: 10px; border: 1px solid var(--border-hi);
+    min-width: min(320px, 76vw); min-height: 220px; max-width: 86vw; max-height: 76vh;
+    overflow: hidden; box-shadow: 0 12px 36px rgba(0,0,0,.45);
+  }
+  .st-prev-stage.bg-checker {
+    background-color: #161b24;
+    background-image:
+      linear-gradient(45deg, #222a38 25%, transparent 25%),
+      linear-gradient(-45deg, #222a38 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #222a38 75%),
+      linear-gradient(-45deg, transparent 75%, #222a38 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .st-prev-stage.bg-dark { background: #05070b; }
+  .st-prev-stage.bg-light { background: #eef2f6; border-color: #cbd5e1; }
+  .st-prev-stage img {
+    display: block; max-width: 78vw; max-height: 66vh; object-fit: contain;
+    transform-origin: center center; transition: transform .08s linear;
+    pointer-events: none; user-select: none; -webkit-user-drag: none;
+  }
   .st-item .st-name { font-size: 11px; font-weight: 600; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .st-item .st-sub { font-size: 10px; color: var(--muted); width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .st-toggle {
@@ -3208,6 +3231,26 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <div class="dup-modal-body" id="dupModalBody"></div>
   </div>
 </div>
+<div class="modal" id="stampModal">
+  <div class="modal-top">
+    <b id="smTitle">-</b>
+    <span class="m-badge" id="smBadge">-</span>
+    <span class="pill" id="smInfo">-</span>
+    <button type="button" class="pill" id="smDupPill" style="display:none;cursor:pointer;border-color:rgba(245,158,11,.5);color:#fcd34d" data-i18n-title="dup_badge_tip">-</button>
+    <div class="spacer"></div>
+    <button type="button" class="btn sm active" data-stbg="checker" data-i18n="st_bg_checker">Grid</button>
+    <button type="button" class="btn sm" data-stbg="dark" data-i18n="st_bg_dark">Dark</button>
+    <button type="button" class="btn sm" data-stbg="light" data-i18n="st_bg_light">Light</button>
+    <button type="button" class="btn sm" id="smToggle">-</button>
+    <button type="button" class="btn sm danger" id="smDelete" data-i18n="btn_del_stamp">Delete</button>
+    <button type="button" class="btn sm" id="smClose" data-i18n="btn_close">Close (Esc)</button>
+  </div>
+  <div class="modal-body" id="smBody">
+    <button type="button" class="m-nav-btn prev" id="smPrev" data-i18n-title="btn_prev_tip" title="Prev (←)">‹</button>
+    <div class="st-prev-stage bg-checker" id="smStage"><img id="smImg" alt="" /></div>
+    <button type="button" class="m-nav-btn next" id="smNext" data-i18n-title="btn_next_tip" title="Next (→)">›</button>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -3269,6 +3312,8 @@ const I18N = {
     btn_dup_disable_grp: "禁用其余", btn_dup_delete_grp: "删除其余",
     dup_keep_badge: "推荐", dup_empty: "未检测到疑似重复的水印模板。",
     dup_badge_tip: "点击查看同组重复模板并一键整理",
+    st_bg_checker: "棋盘格", st_bg_dark: "深底", st_bg_light: "浅底",
+    st_active_badge: "启用中", st_btn_disable: "禁用", st_btn_enable: "重新启用",
     st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
     resizer_tip: "左右拖拽调整侧边栏宽度（双击恢复默认）",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
@@ -3335,6 +3380,8 @@ const I18N = {
     btn_dup_disable_grp: "Disable Extras", btn_dup_delete_grp: "Delete Extras",
     dup_keep_badge: "Best", dup_empty: "No duplicate watermark templates detected.",
     dup_badge_tip: "Click to compare this duplicate group and deduplicate",
+    st_bg_checker: "Grid", st_bg_dark: "Dark", st_bg_light: "Light",
+    st_active_badge: "Active", st_btn_disable: "Disable", st_btn_enable: "Enable",
     st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
     resizer_tip: "Drag to resize sidebar (double-click to reset)",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
@@ -3364,6 +3411,9 @@ let lastConfigRev = 0;
 let stampActionChain = Promise.resolve();
 let dupFilterOnly = false;
 const dupKeepSelection = {};
+let lastVisibleStamps = [];
+let stampModalFile = "";
+let stampModalBg = localStorage.getItem("wm_stamp_bg") || "checker";
 const DUP_COLORS = ["#f59e0b", "#38bdf8", "#a78bfa", "#34d399", "#fb7185", "#facc15", "#60a5fa", "#c084fc"];
 let mediaRev = 1;
 let fixLoaded = false;
@@ -3909,16 +3959,21 @@ function renderStamps(stamps) {
   if ($("dupModal") && $("dupModal").classList.contains("show")) {
     renderDupModal(0);
   }
+  if ($("stampModal") && $("stampModal").classList.contains("show")) {
+    renderStampModal();
+  }
   const g = $("stampsGrid");
   g.innerHTML = "";
   if (!lastStamps.length) {
+    lastVisibleStamps = [];
     g.innerHTML = `<div class="empty-mini">${t("stamps_empty")}</div>`;
     return;
   }
   const visibleStamps = dupFilterOnly
     ? lastStamps.filter((x) => Number(x.dup_group || 0) > 0)
     : lastStamps;
-  for (const st of sortStampsList(visibleStamps)) {
+  lastVisibleStamps = sortStampsList(visibleStamps);
+  for (const st of lastVisibleStamps) {
     const isOff = !!st.disabled;
     const gid = Number(st.dup_group || 0);
     const gColor = gid > 0 ? dupColor(gid) : "";
@@ -3944,6 +3999,7 @@ function renderStamps(stamps) {
       </div>
       <div class="st-name">${st.name}</div>
       <div class="st-sub">${modeTxt} · ${(st.fill*100).toFixed(1)}%</div>`;
+    d.onclick = () => openStampModal(st.file);
     const db = d.querySelector(".st-dup-badge");
     if (db) {
       db.onclick = (e) => {
@@ -4424,8 +4480,14 @@ document.querySelectorAll("[data-view]").forEach((b) => {
 $("mPrev").onclick = (e) => { e.stopPropagation(); if (modalIdx > 0) openModal(modalIdx - 1); };
 $("mNext").onclick = (e) => { e.stopPropagation(); if (modalIdx + 1 < filteredResults.length) openModal(modalIdx + 1); };
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("dupModal") && $("dupModal").classList.contains("show")) {
-    closeDupModal();
+  if ($("dupModal") && $("dupModal").classList.contains("show")) {
+    if (e.key === "Escape") closeDupModal();
+    return;
+  }
+  if ($("stampModal") && $("stampModal").classList.contains("show")) {
+    if (e.key === "Escape") closeStampModal();
+    if (e.key === "ArrowLeft") navStampModal(-1);
+    if (e.key === "ArrowRight") navStampModal(1);
     return;
   }
   if (!$("modal").classList.contains("show")) return;
@@ -4595,6 +4657,125 @@ if ($("btnDupClose")) $("btnDupClose").onclick = closeDupModal;
 if ($("dupModal")) $("dupModal").onclick = (e) => { if (e.target === $("dupModal")) closeDupModal(); };
 if ($("btnDupDisableAll")) $("btnDupDisableAll").onclick = () => runDupAction("disable", null);
 if ($("btnDupDeleteAll")) $("btnDupDeleteAll").onclick = () => runDupAction("delete", null);
+
+function applyStampModalBg(bg) {
+  stampModalBg = (bg === "dark" || bg === "light") ? bg : "checker";
+  localStorage.setItem("wm_stamp_bg", stampModalBg);
+  const stage = $("smStage");
+  if (stage) stage.className = `st-prev-stage bg-${stampModalBg}`;
+  document.querySelectorAll("[data-stbg]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.stbg === stampModalBg);
+  });
+}
+function openStampModal(file) {
+  if (!file) return;
+  stampModalFile = file;
+  $("stampModal").classList.add("show");
+  applyStampModalBg(stampModalBg);
+  renderStampModal();
+}
+function closeStampModal() {
+  $("stampModal").classList.remove("show");
+  stampModalFile = "";
+}
+function navStampModal(delta) {
+  const list = lastVisibleStamps.length ? lastVisibleStamps : sortStampsList(lastStamps);
+  if (!list.length) return;
+  const idx = list.findIndex((x) => x.file === stampModalFile);
+  if (idx < 0) return;
+  const next = idx + delta;
+  if (next < 0 || next >= list.length) return;
+  stampModalFile = list[next].file;
+  renderStampModal();
+}
+function renderStampModal() {
+  const list = lastVisibleStamps.length ? lastVisibleStamps : sortStampsList(lastStamps);
+  const idx = list.findIndex((x) => x.file === stampModalFile);
+  const st = idx >= 0 ? list[idx] : lastStamps.find((x) => x.file === stampModalFile);
+  if (!st) { closeStampModal(); return; }
+  const isOff = !!st.disabled;
+  const modeTxt = st.mode_key ? t("mode_" + st.mode_key) : st.mode_tag;
+  $("smTitle").textContent = idx >= 0 ? `[${idx + 1}/${list.length}] ${st.name}` : st.name;
+  const badge = $("smBadge");
+  badge.textContent = isOff ? t("st_off_badge") : t("st_active_badge");
+  badge.className = "m-badge " + (isOff ? "skipped" : "ok");
+  $("smInfo").textContent = `${st.file} · ${st.w}×${st.h} · ${(Number(st.fill || 0) * 100).toFixed(1)}% · ${modeTxt}`;
+  const dp = $("smDupPill");
+  const gid = Number(st.dup_group || 0);
+  if (gid > 0) {
+    dp.style.display = "";
+    dp.style.color = dupColor(gid);
+    dp.style.borderColor = dupColor(gid);
+    dp.textContent = `G${gid} ×${st.dup_count} (${Math.round(Number(st.dup_score || 0) * 100)}%)`;
+    dp.onclick = () => openDupModal(gid);
+  } else {
+    dp.style.display = "none";
+  }
+  const tog = $("smToggle");
+  tog.textContent = isOff ? t("st_btn_enable") : t("st_btn_disable");
+  tog.disabled = false;
+  tog.onclick = () => {
+    tog.disabled = true;
+    const nextDis = !isOff;
+    enqueueStampMutation(async () => {
+      try {
+        const r = await apiPost("/api/stamp/toggle", { file: st.file, disabled: nextDis });
+        if (r.ok) {
+          applyStampsPayload(r);
+          checkDirsStatus(true);
+          toast(nextDis
+            ? (lang === "en" ? `Disabled ${st.file} (file kept)` : `已禁用 ${st.file}（保留文件）`)
+            : (lang === "en" ? `Enabled ${st.file}` : `已启用 ${st.file}`));
+        } else {
+          tog.disabled = false;
+          toast(r.error || "Toggle failed");
+        }
+      } catch (e) {
+        tog.disabled = false;
+        toast(e.message);
+      }
+    });
+  };
+  $("smDelete").onclick = () => {
+    const msg = lang === "en" ? `Delete template ${st.file}?` : `确定删除模板 ${st.file}？`;
+    if (!confirm(msg)) return;
+    enqueueStampMutation(async () => {
+      const r = await apiPost("/api/stamp/delete", { file: st.file });
+      if (!r.ok) { toast(r.error || "Delete failed"); return; }
+      const nextList = sortStampsList(r.stamps || []);
+      const nextItem = nextList[Math.min(Math.max(0, idx), Math.max(0, nextList.length - 1))];
+      stampModalFile = nextItem ? nextItem.file : "";
+      applyStampsPayload(r);
+      checkDirsStatus(true);
+      toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`);
+      if (!stampModalFile) closeStampModal();
+    });
+  };
+  $("smPrev").disabled = idx <= 0;
+  $("smNext").disabled = idx < 0 || idx >= list.length - 1;
+  const img = $("smImg");
+  img.style.width = "";
+  img.style.height = "";
+  img.onload = () => {
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    if (nw > 0 && nh > 0 && Math.max(nw, nh) < 420) {
+      const sc = Math.min(3.2, 460 / Math.max(nw, nh));
+      img.style.width = `${Math.round(nw * sc)}px`;
+      img.style.height = "auto";
+    }
+  };
+  img.src = mediaUrl("stamps", st.file, false);
+}
+document.querySelectorAll("[data-stbg]").forEach((b) => {
+  b.onclick = () => applyStampModalBg(b.dataset.stbg);
+});
+if ($("smPrev")) $("smPrev").onclick = (e) => { e.stopPropagation(); navStampModal(-1); };
+if ($("smNext")) $("smNext").onclick = (e) => { e.stopPropagation(); navStampModal(1); };
+if ($("smClose")) $("smClose").onclick = closeStampModal;
+if ($("stampModal")) $("stampModal").onclick = (e) => {
+  if (e.target === $("stampModal") || e.target === $("smBody")) closeStampModal();
+};
 
 $("btnDiscoverStart").onclick = async () => {
   const vo = getVlmOpts();
