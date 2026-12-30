@@ -1310,6 +1310,8 @@ WEB_HTML = r"""<!DOCTYPE html>
     --ok: #22c55e;
     --warn: #f59e0b;
     --danger: #ef4444;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   * { box-sizing: border-box; user-select: none; }
   html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
@@ -1321,13 +1323,13 @@ WEB_HTML = r"""<!DOCTYPE html>
   }
   .side-resizer {
     position: relative; background: var(--panel); cursor: col-resize;
-    touch-action: none; user-select: none; transition: border-color .12s;
+    touch-action: none; user-select: none; transition: border-color .16s var(--ease);
   }
   .side-resizer.left { border-right: 1px solid var(--border); }
   .side-resizer.right { border-left: 1px solid var(--border); }
   .side-resizer::after {
     content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
-    transform: translateX(-50%); background: transparent; transition: background .12s;
+    transform: translateX(-50%); background: transparent; transition: background-color .16s var(--ease);
   }
   .side-resizer:hover::after, .side-resizer.dragging::after { background: var(--accent); }
   .side-resizer.left:hover, .side-resizer.left.dragging { border-right-color: var(--accent); }
@@ -1339,11 +1341,17 @@ WEB_HTML = r"""<!DOCTYPE html>
   .brand { font-weight: 700; letter-spacing: .2px; margin-right: 6px; white-space: nowrap; }
   .brand span { color: var(--accent); }
   .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
-  .tool-group { display: flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
-  .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: .12s; white-space: nowrap; }
+  .tool-group { display: flex; gap: 3px; background: var(--bg); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+  .btn {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .1s var(--ease-snappy), box-shadow .15s var(--ease);
+  }
   .btn:hover:not(:disabled) { background: #292f3a; border-color: #3d4555; }
+  .btn:active:not(:disabled) { transform: scale(0.96); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
-  .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 2px 8px rgba(79, 124, 255, .28); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .btn.primary:hover:not(:disabled) { background: var(--accent-h); }
   .btn.ok { background: #15803d; border-color: #16a34a; color: #fff; font-weight: 600; }
@@ -1392,27 +1400,59 @@ WEB_HTML = r"""<!DOCTYPE html>
   /* Center viewport */
   .viewport { position: relative; background: #0d0f13; overflow: hidden; min-width: 0; min-height: 0; }
   .viewport canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
-  .busy-overlay { position: absolute; inset: 0; background: rgba(10, 12, 16, .35); display: none; align-items: center; justify-content: center; pointer-events: all; }
-  .busy-overlay.show { display: flex; }
-  .busy-pill { background: rgba(24, 27, 33, .95); border: 1px solid var(--border); padding: 9px 16px; border-radius: 99px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+  .busy-overlay {
+    position: absolute; inset: 0; background: rgba(10, 12, 16, .35);
+    display: flex; align-items: center; justify-content: center;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .18s var(--ease), visibility .18s var(--ease);
+    backdrop-filter: blur(2px);
+  }
+  .busy-overlay.show { opacity: 1; visibility: visible; pointer-events: all; }
+  .busy-pill { background: rgba(24, 27, 33, .95); border: 1px solid var(--border); padding: 9px 16px; border-radius: 99px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.45); transform: scale(0.96); transition: transform .2s var(--ease); }
+  .busy-overlay.show .busy-pill { transform: scale(1); }
   .spinner { width: 14px; height: 14px; border: 2px solid #3d4555; border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .toast { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: rgba(24, 27, 33, .96); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .18s; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
-  .toast.show { opacity: 1; }
+  .toast {
+    position: absolute; left: 50%; bottom: 16px; transform: translate(-50%, 10px);
+    background: rgba(24, 27, 33, .96); border: 1px solid var(--border);
+    padding: 6px 14px; border-radius: 8px; font-size: 12px; opacity: 0; pointer-events: none;
+    transition: opacity .2s var(--ease), transform .24s var(--ease); box-shadow: 0 6px 24px rgba(0,0,0,.4);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .ui-tooltip {
+    position: fixed; z-index: 120; max-width: 260px; pointer-events: none;
+    background: rgba(15, 20, 30, .96); color: #e2e8f0;
+    border: 1px solid #36435c; border-radius: 7px;
+    padding: 6px 9px; font-size: 11.5px; line-height: 1.45;
+    white-space: pre-line; box-shadow: 0 8px 24px rgba(0,0,0,.5);
+    backdrop-filter: blur(8px);
+    opacity: 0; transform: translateY(4px) scale(0.97);
+    transition: opacity .15s var(--ease), transform .16s var(--ease);
+  }
+  .ui-tooltip.show { opacity: 1; transform: translateY(0) scale(1); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
   .compare-label { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.72); color: #fff; padding: 3px 9px; border-radius: 5px; font-size: 11px; display: none; pointer-events: none; }
   .compare-label.show { display: block; }
 
   /* Right inspector */
   .sidebar-right { background: var(--panel); padding: 10px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
-  .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .card.collapsed { gap: 0; padding-top: 8px; padding-bottom: 8px; }
-  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; cursor: pointer; user-select: none; }
+  .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; min-width: 0; transition: border-color .18s var(--ease); }
+  .card:hover { border-color: #36435c; }
+  .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; min-height: 20px; cursor: pointer; user-select: none; transition: color .15s var(--ease); }
   .card-title:hover { color: #cbd5e1; }
   .card-title-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .15s ease; color: var(--muted); flex-shrink: 0; }
+  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .22s var(--ease); color: var(--muted); flex-shrink: 0; }
   .card.collapsed .card-chev { transform: rotate(-90deg); }
-  .card-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .card.collapsed > .card-body { display: none; }
+  .card-body-wrap { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .24s var(--ease), opacity .18s var(--ease); }
+  .card.collapsed > .card-body-wrap { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+  .card-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; overflow: hidden; padding-top: 8px; transition: padding-top .24s var(--ease); }
+  .card.collapsed > .card-body-wrap > .card-body { padding-top: 0; }
   .stamp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; min-width: 0; }
   .stamp-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; overflow: hidden; }
   .stamp-card.active { border-color: var(--accent); background: #19263a; }
@@ -1506,75 +1546,74 @@ WEB_HTML = r"""<!DOCTYPE html>
       <div class="card-title">
         <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_stamps">Templates</span></span>
         <span style="display:flex;gap:4px;align-items:center">
-          <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" data-i18n-title="tip_crop_stamp" title="Drag a box on the image to extract a new watermark into stamps/" data-i18n="crop_stamp">+ Crop Stamp</button>
+          <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" data-i18n-title="tip_crop_stamp" title="Drag a box on the image to extract a new watermark into stamps/" data-i18n="crop_stamp">+ Grab</button>
           <span style="color:#6d7588;font-size:10px">[ / ]</span>
         </span>
       </div>
-      <div class="card-body">
+      <div class="card-body-wrap"><div class="card-body">
         <div class="stamp-grid" id="stampGrid"></div>
-        <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">Auto-fit Scale / Angle</span> <span class="kbd">F</span></button>
-      </div>
+        <button class="btn primary" id="btnAutoFit"><span data-i18n="auto_fit">Auto-fit</span> <span class="kbd">F</span></button>
+      </div></div>
     </div>
 
     <div class="card" data-card-id="fix_params">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Stamp &amp; Mask</span></span></div>
-      <div class="card-body">
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Adjust</span></span></div>
+      <div class="card-body-wrap"><div class="card-body">
         <div>
-          <div class="row"><label data-i18n="l_scale">Scale</label><span class="val-edit"><input type="number" class="val-num" id="numScale" min="0.15" max="4.0" step="0.01" value="1.00" /><span class="val-unit">×</span></span></div>
+          <div class="row"><label data-i18n="l_scale" data-i18n-title="tip_scale">Scale</label><span class="val-edit"><input type="number" class="val-num" id="numScale" min="0.15" max="4.0" step="0.01" value="1.00" /><span class="val-unit">×</span></span></div>
           <input type="range" id="rngScale" min="0.15" max="4.0" step="0.01" value="1.0" />
         </div>
         <div>
-          <div class="row"><label data-i18n="l_angle">Rotation</label><span class="val-edit"><input type="number" class="val-num" id="numAngle" min="-45" max="45" step="0.5" value="0.0" /><span class="val-unit">°</span></span></div>
+          <div class="row"><label data-i18n="l_angle" data-i18n-title="tip_angle">Angle</label><span class="val-edit"><input type="number" class="val-num" id="numAngle" min="-45" max="45" step="0.5" value="0.0" /><span class="val-unit">°</span></span></div>
           <input type="range" id="rngAngle" min="-45" max="45" step="0.5" value="0" />
         </div>
         <div>
-          <div class="row"><label data-i18n="l_dilate">Dilate</label><span class="val-edit"><input type="number" class="val-num" id="numDilate" min="0" max="6" step="1" value="3" /><span class="val-unit">px</span></span></div>
+          <div class="row"><label data-i18n="l_dilate" data-i18n-title="tip_dilate">Expand</label><span class="val-edit"><input type="number" class="val-num" id="numDilate" min="0" max="6" step="1" value="3" /><span class="val-unit">px</span></span></div>
           <input type="range" id="rngDilate" min="0" max="6" step="1" value="3" />
         </div>
         <div>
-          <div class="row"><label data-i18n="l_brush">Brush radius</label><span class="val-edit"><input type="number" class="val-num" id="numBrush" min="3" max="80" step="1" value="12" /><span class="val-unit">px</span></span></div>
+          <div class="row"><label data-i18n="l_brush" data-i18n-title="tip_brush_sz">Brush</label><span class="val-edit"><input type="number" class="val-num" id="numBrush" min="3" max="80" step="1" value="12" /><span class="val-unit">px</span></span></div>
           <input type="range" id="rngBrush" min="3" max="80" step="1" value="12" />
         </div>
-        <label class="toggle-row"><span><span data-i18n="l_close">Morph close gaps</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
-        <label class="toggle-row"><span><span data-i18n="l_snap">Auto-snap on click</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
-      </div>
+        <label class="toggle-row" data-i18n-title="tip_close"><span><span data-i18n="l_close">Fill gaps</span> <span class="kbd">C</span></span><input type="checkbox" id="chkClose" checked /></label>
+        <label class="toggle-row" data-i18n-title="tip_snap"><span><span data-i18n="l_snap">Auto-snap</span> <span class="kbd">A</span></span><input type="checkbox" id="chkSnap" checked /></label>
+      </div></div>
     </div>
 
     <div class="card" data-card-id="fix_mode">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_mode">Repair Mode</span></span></div>
-      <div class="card-body">
-        <label class="toggle-row"><span><span data-i18n="l_queue">Queue mode (batch mask)</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
-        <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">Apply Queue</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
-        <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">Clear Mask</button>
-      </div>
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_mode">Mode</span></span></div>
+      <div class="card-body-wrap"><div class="card-body">
+        <label class="toggle-row" data-i18n-title="tip_queue"><span><span data-i18n="l_queue">Batch mask</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
+        <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">Apply</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
+        <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">Clear</button>
+      </div></div>
     </div>
 
     <div class="card" data-card-id="fix_nav">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_nav">Navigation</span></span></div>
-      <div class="card-body">
+      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_nav">View</span></span></div>
+      <div class="card-body-wrap"><div class="card-body">
         <div class="btn-row">
           <button class="btn" id="btnPrev">← <span data-i18n="prev">Prev</span> <span class="kbd">P</span></button>
           <button class="btn" id="btnNext"><span data-i18n="next">Next</span> <span class="kbd">N</span> →</button>
         </div>
         <div class="btn-row-3">
-          <button class="btn" id="btnZoomOut" data-i18n="z_out">Zoom -</button>
+          <button class="btn" id="btnZoomOut" data-i18n="z_out">-</button>
           <button class="btn" id="btnZoom1">100%</button>
-          <button class="btn" id="btnZoomIn" data-i18n="z_in">Zoom +</button>
+          <button class="btn" id="btnZoomIn" data-i18n="z_in">+</button>
         </div>
         <button class="btn" id="btnShutdown" style="color:#f87171; border-color:#4c1d1d;" data-i18n="shutdown">Stop Server</button>
-      </div>
+      </div></div>
     </div>
 
     <div class="card" data-card-id="fix_hints">
       <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_hints">Shortcuts</span></span></div>
-      <div class="card-body hints" id="hintsCard" data-i18n-html="hints_html">
-        • Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>
-        • Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>
+      <div class="card-body-wrap"><div class="card-body hints" id="hintsCard" data-i18n-html="hints_html">
+        • Wheel: zoom (<span class="kbd">Alt</span>+wheel scale, <span class="kbd">Shift</span>+wheel brush)<br/>
+        • Middle-drag / hold <span class="kbd">Space</span>: pan<br/>
         • Stamp mode <b>right-drag</b>: quick brush/rect<br/>
-        • Stamps can extend outside the frame for clipped edge watermarks<br/>
-        • <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>
-        • Hold <span class="kbd">\</span> to peek original; click Split for slider compare
-      </div>
+        • <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift: 5°)<br/>
+        • Hold <span class="kbd">\</span> to peek original
+      </div></div>
     </div>
   </aside>
 
@@ -1587,6 +1626,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     <span id="stMsg" data-i18n="st_msg_init">Ready</span>
   </footer>
 </div>
+<div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
 
 <script>
 const TOKEN = __TOKEN__;
@@ -1602,23 +1642,26 @@ const FIX_I18N = {
   zh: {
     t_stamp: "盖章", t_brush: "笔刷", t_eraser: "橡皮", t_rect: "矩形", t_pan: "抓手",
     tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_eraser: "擦除队列待修蒙版 (3，自动开启队列模式)", tip_rect: "矩形框选修补 (4)", tip_pan: "抓手平移画布 (5 / 空格)",
-    undo: "撤销", redo: "重做", reset: "重置", cmp: "原图对比", fit: "适应窗口",
-    tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "重置到打开时状态 (R)", tip_cmp: "点击切换分屏对比，或按住 \\ 查看原图", tip_fit: "重置缩放居中 (0)",
-    save: "保存", save_next: "保存并下一张", download: "下载", tip_download: "下载当前修好的图片（不改动原目录）", tip_save: "保存当前图 (S)", tip_save_next: "保存并下一张 (Enter)", search_ph: "搜索文件名...",
-    btn_upload_img: "+ 上传单张图片", tip_upload_img: "上传单张照片进来修图（也可直接拖拽图片到画布上）", drop_hint: "松开即可上传修图",
-    busy_upload: "正在上传图片...", msg_uploaded: "已上传", msg_upload_fail: "上传失败: ",
-    f_all: "全部", f_dirty: "未保存", f_um: "未匹配",
-    tag_saved: "已保存", tag_dirty: "未保存", tag_um: "未匹配", tag_up: "已上传",
-    save_copy: "另存 *_fixed.png", save_override: "保存至 -o 目录", save_inplace: "原地覆盖",
-    cmp_hold: "原图预览（松开 \\ 返回）", cmp_orig: "原图", cmp_fixed: "修复后",
-    sec_stamps: "水印模板", crop_stamp: "+ 框选存模板", tip_crop_stamp: "在图上拉框提取新水印并保存到 stamps/", auto_fit: "自动匹配尺寸 / 角度",
-    sec_params: "模板与掩膜参数", l_scale: "缩放倍率", l_angle: "旋转角度", l_dilate: "外扩像素 (Dilate)", l_brush: "画笔半径",
-    l_close: "闭运算弥合细缝", l_snap: "点击自动吸附 (Auto-Snap)",
-    sec_mode: "修补模式", l_queue: "队列模式 (攒多处一次修)", flush: "执行队列修补", clear_q: "清空待修蒙版",
-    sec_nav: "导航与操作", prev: "上一张", next: "下一张", z_out: "缩小", z_in: "放大", shutdown: "退出本地服务",
-    st_file: "图片", st_dim: "尺寸", st_coord: "坐标", st_zoom: "视图",
-    sec_hints: "快捷键速查",
-    hints_html: `• 滚轮：缩放画面（<span class="kbd">Alt</span>+滚轮缩放模板，<span class="kbd">Shift</span>+滚轮调笔刷）<br/>• 中键拖拽 / 按住 <span class="kbd">Space</span>：平移画布<br/>• 盖章模式下<b>右键拖拽</b>：直接涂抹/框选<br/>• 模板可自由拖出灰框外对齐边缘截断水印<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转 1°（加 Shift 旋转 5°）<br/>• 按住 <span class="kbd">\\</span> 看原图；点击「原图对比」切换分屏滑块`,
+    undo: "撤销", redo: "重做", reset: "重置", cmp: "对比", fit: "适配",
+    tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "恢复到刚打开时的样子 (R)", tip_cmp: "点一下分屏对比，按住 \\ 看原图", tip_fit: "缩放至刚好放下 (0)",
+    save: "保存", save_next: "保存并下一张", download: "下载", tip_download: "下载当前图片，不改动原目录", tip_save: "保存当前图 (S)", tip_save_next: "保存并跳到下一张 (Enter)", search_ph: "搜索...",
+    btn_upload_img: "+ 上传图片", tip_upload_img: "上传单张图片进来修（也支持直接拖到画布上）", drop_hint: "松开上传",
+    busy_upload: "正在上传...", msg_uploaded: "已上传", msg_upload_fail: "上传失败: ",
+    f_all: "全部", f_dirty: "未保存", f_um: "未命中",
+    tag_saved: "已存", tag_dirty: "未保存", tag_um: "未命中", tag_up: "上传",
+    save_copy: "另存新图", save_override: "存至输出目录", save_inplace: "覆盖原图",
+    cmp_hold: "原图（松开 \\ 返回）", cmp_orig: "原图", cmp_fixed: "修好",
+    sec_stamps: "水印模板", crop_stamp: "+ 框选存", tip_crop_stamp: "在图上拉框抠出新水印并存进模板目录", auto_fit: "自动对齐",
+    sec_params: "调整", l_scale: "缩放", l_angle: "旋转", l_dilate: "外扩", l_brush: "画笔",
+    tip_scale: "调整模板大小 (Alt+滚轮)", tip_angle: "调整模板角度 (Q/E)", tip_dilate: "把擦除范围向外多扩几像素，避免留边", tip_brush_sz: "调整圆笔刷大小 (Shift+滚轮)",
+    l_close: "自动补缝", tip_close: "填补水印笔画之间的细缝 (C)",
+    l_snap: "自动吸附", tip_snap: "点击时自动微调到最贴合位置 (A)",
+    sec_mode: "修补模式", l_queue: "攒着一起修", tip_queue: "先涂完多处再按空格一次性修补 (M)",
+    flush: "开始修补", clear_q: "清空",
+    sec_nav: "浏览", prev: "上一张", next: "下一张", z_out: "-", z_in: "+", shutdown: "停止服务",
+    st_file: "文件", st_dim: "尺寸", st_coord: "位置", st_zoom: "缩放",
+    sec_hints: "快捷键",
+    hints_html: `• 滚轮缩放（<span class="kbd">Alt</span> 调大小，<span class="kbd">Shift</span> 调画笔）<br/>• 中键 / 按住 <span class="kbd">Space</span> 平移<br/>• 盖章时<b>右键拖拽</b>可快速涂抹<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转（加 Shift 每次 5°）<br/>• 按住 <span class="kbd">\\</span> 预览原图`,
     busy_repair: "正在修补...", busy_load: "加载图片...", busy_autofit: "自动匹配尺寸与角度...",
     busy_stamp: "盖章修补中...", busy_save: "保存中...", busy_crop: "提取水印模板...",
     lbl_fill: "占比", lbl_stamp: "模板", lbl_queue_batch: "队列批量", lbl_rect: "矩形框", lbl_brush: "画笔",
@@ -1648,22 +1691,25 @@ const FIX_I18N = {
     t_stamp: "Stamp", t_brush: "Brush", t_eraser: "Eraser", t_rect: "Rect", t_pan: "Pan",
     tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_eraser: "Erase queued mask strokes (3, enables Queue mode)", tip_rect: "Rectangle box repair (4)", tip_pan: "Pan canvas (5 / Space)",
     undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
-    tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to initial state (R)", tip_cmp: "Toggle split compare, or hold \\ to peek original", tip_fit: "Fit image to window (0)",
-    save: "Save", save_next: "Save & Next", download: "Download", tip_download: "Download the current image", tip_save: "Save current image (S)", tip_save_next: "Save and next image (Enter)", search_ph: "Search files...",
-    btn_upload_img: "+ Upload Photo", tip_upload_img: "Upload a single image to retouch (or drag & drop onto canvas)", drop_hint: "Drop image to upload & edit",
-    busy_upload: "Uploading image...", msg_uploaded: "Uploaded", msg_upload_fail: "Upload failed: ",
-    f_all: "All", f_dirty: "Dirty", f_um: "Unmatched",
-    tag_saved: "Saved", tag_dirty: "Dirty", tag_um: "Unmatched", tag_up: "Uploaded",
-    save_copy: "Save *_fixed.png", save_override: "Save to -o dir", save_inplace: "Overwrite in place",
-    cmp_hold: "Original (release \\ to return)", cmp_orig: "Original", cmp_fixed: "Fixed",
-    sec_stamps: "Templates", crop_stamp: "+ Crop Stamp", tip_crop_stamp: "Drag a box on the image to extract a new watermark into stamps/", auto_fit: "Auto-fit Scale / Angle",
-    sec_params: "Stamp & Mask", l_scale: "Scale", l_angle: "Rotation", l_dilate: "Dilate", l_brush: "Brush radius",
-    l_close: "Morph close gaps", l_snap: "Auto-snap on click",
-    sec_mode: "Repair Mode", l_queue: "Queue mode (batch mask)", flush: "Apply Queue", clear_q: "Clear Mask",
-    sec_nav: "Navigation", prev: "Prev", next: "Next", z_out: "Zoom -", z_in: "Zoom +", shutdown: "Stop Server",
-    st_file: "Image", st_dim: "Size", st_coord: "Cursor", st_zoom: "Zoom",
+    tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to opened image (R)", tip_cmp: "Click for split compare, hold \\ to peek original", tip_fit: "Fit to window (0)",
+    save: "Save", save_next: "Save & Next", download: "Download", tip_download: "Download edited image without modifying folders", tip_save: "Save (S)", tip_save_next: "Save and open next (Enter)", search_ph: "Search...",
+    btn_upload_img: "+ Upload", tip_upload_img: "Upload a single image (or drop onto canvas)", drop_hint: "Drop to upload",
+    busy_upload: "Uploading...", msg_uploaded: "Uploaded", msg_upload_fail: "Upload failed: ",
+    f_all: "All", f_dirty: "Unsaved", f_um: "Miss",
+    tag_saved: "Saved", tag_dirty: "Unsaved", tag_um: "Miss", tag_up: "Upload",
+    save_copy: "Save copy", save_override: "Save to -o dir", save_inplace: "Overwrite",
+    cmp_hold: "Before (release \\ to return)", cmp_orig: "Before", cmp_fixed: "After",
+    sec_stamps: "Templates", crop_stamp: "+ Grab", tip_crop_stamp: "Drag a box to save a new watermark template", auto_fit: "Auto-fit",
+    sec_params: "Adjust", l_scale: "Scale", l_angle: "Angle", l_dilate: "Expand", l_brush: "Brush",
+    tip_scale: "Stamp scale (Alt+wheel)", tip_angle: "Stamp angle (Q/E)", tip_dilate: "Expand erased area by N px to avoid edges", tip_brush_sz: "Brush radius (Shift+wheel)",
+    l_close: "Fill gaps", tip_close: "Close thin gaps between strokes (C)",
+    l_snap: "Auto-snap", tip_snap: "Snap stamp to best match on click (A)",
+    sec_mode: "Mode", l_queue: "Batch mask", tip_queue: "Paint multiple spots, then press Space to apply (M)",
+    flush: "Apply", clear_q: "Clear",
+    sec_nav: "View", prev: "Prev", next: "Next", z_out: "-", z_in: "+", shutdown: "Stop Server",
+    st_file: "File", st_dim: "Size", st_coord: "Cursor", st_zoom: "Zoom",
     sec_hints: "Shortcuts",
-    hints_html: `• Wheel: zoom (<span class="kbd">Alt</span>+wheel scale stamp, <span class="kbd">Shift</span>+wheel brush size)<br/>• Middle-drag / hold <span class="kbd">Space</span>: pan canvas<br/>• Stamp mode <b>right-drag</b>: quick brush/rect<br/>• Stamps can extend outside the frame for clipped edge watermarks<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift for 5°)<br/>• Hold <span class="kbd">\\</span> to peek original; click Split for slider compare`,
+    hints_html: `• Wheel: zoom (<span class="kbd">Alt</span> scale, <span class="kbd">Shift</span> brush)<br/>• Middle-drag / hold <span class="kbd">Space</span>: pan<br/>• Stamp mode <b>right-drag</b>: quick brush<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift: 5°)<br/>• Hold <span class="kbd">\\</span> to peek original`,
     busy_repair: "Inpainting...", busy_load: "Loading image...", busy_autofit: "Auto-fitting scale & angle...",
     busy_stamp: "Stamp inpainting...", busy_save: "Saving...", busy_crop: "Extracting template...",
     lbl_fill: "fill", lbl_stamp: "Template", lbl_queue_batch: "Queue", lbl_rect: "Rect", lbl_brush: "Brush",
@@ -2875,8 +2921,12 @@ bindSliderPair("rngBrush", "numBrush", 3, 80, true, (v) => { state.brushRadius =
 
 (function wireCollapsibleCards() {
   const KEY = "wm_fix_collapsed";
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch { saved = {}; }
+  let saved = null;
+  try {
+    const raw = localStorage.getItem(KEY);
+    saved = raw ? (JSON.parse(raw) || {}) : null;
+  } catch { saved = null; }
+  if (!saved) saved = { fix_hints: 1 };
   document.querySelectorAll(".sidebar-right .card[data-card-id]").forEach((card) => {
     const id = card.dataset.cardId;
     const title = card.querySelector(":scope > .card-title");
@@ -2892,6 +2942,79 @@ bindSliderPair("rngBrush", "numBrush", 3, 80, true, (v) => { state.brushRadius =
       localStorage.setItem(KEY, JSON.stringify(saved));
     });
   });
+})();
+
+(function wireTooltips() {
+  const tip = document.getElementById("uiTooltip");
+  if (!tip) return;
+  let activeEl = null, showTimer = null;
+  function getTipText(el) {
+    if (!el) return "";
+    if (el.hasAttribute("title")) {
+      const tv = el.getAttribute("title");
+      if (tv) el.setAttribute("data-tip", tv);
+      el.removeAttribute("title");
+    }
+    return el.getAttribute("data-tip") || "";
+  }
+  function findTipTarget(node) {
+    let cur = node;
+    while (cur && cur !== document.body) {
+      if (cur.nodeType === 1 && (cur.hasAttribute("data-tip") || cur.hasAttribute("title"))) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  function place(el) {
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    const gap = 7;
+    let left = r.left + (r.width - tw) / 2;
+    let top = r.top - th - gap;
+    if (top < 8) top = r.bottom + gap;
+    left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+    top = Math.max(8, Math.min(window.innerHeight - th - 8, top));
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+  function showFor(el) {
+    const txt = getTipText(el);
+    if (!txt) return;
+    tip.textContent = txt;
+    place(el);
+    tip.classList.add("show");
+  }
+  function hide() {
+    clearTimeout(showTimer);
+    activeEl = null;
+    tip.classList.remove("show");
+  }
+  document.addEventListener("pointerover", (e) => {
+    const el = findTipTarget(e.target);
+    if (!el || el === activeEl) return;
+    clearTimeout(showTimer);
+    activeEl = el;
+    getTipText(el);
+    showTimer = setTimeout(() => { if (activeEl === el) showFor(el); }, 140);
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (!activeEl) return;
+    const next = findTipTarget(e.relatedTarget);
+    if (next === activeEl) return;
+    hide();
+  });
+  document.addEventListener("focusin", (e) => {
+    const el = findTipTarget(e.target);
+    if (!el) return;
+    clearTimeout(showTimer);
+    activeEl = el;
+    getTipText(el);
+    showTimer = setTimeout(() => { if (activeEl === el) showFor(el); }, 160);
+  });
+  document.addEventListener("focusout", hide);
+  document.addEventListener("pointerdown", hide);
+  window.addEventListener("scroll", hide, true);
+  window.addEventListener("blur", hide);
 })();
 $("chkClose").onchange = (e) => { state.close = e.target.checked; scheduleStampMask(); };
 $("chkSnap").onchange = (e) => { state.autoSnap = e.target.checked; };

@@ -2590,6 +2590,8 @@ BATCH_HTML = r"""<!DOCTYPE html>
     --purple: #a78bfa;
     --bad: #ef4444;
     --radius: 10px;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -2598,22 +2600,24 @@ BATCH_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   .app { display: grid; grid-template-rows: 54px 1fr; height: 100vh; }
-  .batch-view { --sidebar-w: 364px; display: grid; grid-template-columns: var(--sidebar-w) 6px minmax(0, 1fr); min-height: 0; overflow: hidden; }
+  .batch-view { --sidebar-w: 364px; display: grid; grid-template-columns: var(--sidebar-w) 6px minmax(0, 1fr); min-height: 0; overflow: hidden; animation: viewFadeIn .22s var(--ease); }
   .batch-view.hidden { display: none; }
   .sidebar-resizer {
     position: relative; background: var(--surface); border-right: 1px solid var(--border);
-    cursor: col-resize; touch-action: none; user-select: none; transition: border-color .12s;
+    cursor: col-resize; touch-action: none; user-select: none; transition: border-color .16s var(--ease);
   }
   .sidebar-resizer::after {
     content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
-    transform: translateX(-50%); background: transparent; transition: background .12s;
+    transform: translateX(-50%); background: transparent; transition: background-color .16s var(--ease);
   }
   .sidebar-resizer:hover::after, .sidebar-resizer.dragging::after { background: var(--accent); }
   .sidebar-resizer:hover, .sidebar-resizer.dragging { border-right-color: var(--accent); }
   body.resizing-sidebar, body.resizing-sidebar * { cursor: col-resize !important; user-select: none !important; }
+  body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select: none !important; }
   .fix-view { display: none; min-height: 0; width: 100%; height: 100%; background: var(--bg); }
-  .fix-view.show { display: block; }
+  .fix-view.show { display: block; animation: viewFadeIn .22s var(--ease); }
   .fix-view iframe { width: 100%; height: 100%; border: 0; display: block; }
+  @keyframes viewFadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 
   /* Topbar */
   .topbar {
@@ -2629,13 +2633,17 @@ BATCH_HTML = r"""<!DOCTYPE html>
     box-shadow: 0 2px 10px rgba(79, 124, 255, .35);
   }
   .brand span { color: #93b4ff; font-weight: 600; }
-  .nav-tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 2px; }
-  .nav-tab {
+  .nav-tabs, .seg-group { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 2px; align-items: center; }
+  .nav-tab, .seg-btn {
     background: transparent; color: var(--muted); border: 0; border-radius: 6px;
-    padding: 5px 14px; font-size: 12px; font-weight: 600; cursor: pointer; transition: .15s;
+    padding: 5px 13px; font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: background-color .16s var(--ease), color .16s var(--ease), box-shadow .16s var(--ease), transform .1s var(--ease-snappy);
+    white-space: nowrap;
   }
-  .nav-tab:hover { color: var(--text); }
-  .nav-tab.active {
+  .seg-btn { padding: 4px 10px; font-size: 11.5px; }
+  .nav-tab:hover, .seg-btn:hover { color: var(--text); }
+  .nav-tab:active, .seg-btn:active { transform: scale(0.96); }
+  .nav-tab.active, .seg-btn.active {
     background: linear-gradient(135deg, var(--accent), var(--accent-2));
     color: #fff; box-shadow: 0 2px 8px rgba(79, 124, 255, .3);
   }
@@ -2645,31 +2653,34 @@ BATCH_HTML = r"""<!DOCTYPE html>
     font-size: 11.5px; padding: 3px 10px; border-radius: 99px;
     background: var(--card); border: 1px solid var(--border); color: #cbd5e1;
   }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
-  .dot.run { background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: pulse 1.4s infinite; }
-  .dot.disc { background: var(--vlm); box-shadow: 0 0 8px var(--vlm); animation: pulse 1.4s infinite; }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
+  .dot.run { background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: pulse 1.4s ease-in-out infinite; }
+  .dot.disc { background: var(--vlm); box-shadow: 0 0 8px var(--vlm); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(0.88); } }
 
   .btn {
     background: var(--card); color: var(--text); border: 1px solid var(--border);
     border-radius: 7px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    transition: .14s; white-space: nowrap;
+    transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), filter .15s var(--ease), transform .1s var(--ease-snappy), box-shadow .15s var(--ease);
+    white-space: nowrap;
   }
   .btn:hover:not(:disabled) { background: var(--card-hi); border-color: var(--border-hi); }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
   .btn.primary {
     background: linear-gradient(135deg, var(--accent), var(--accent-2));
     border-color: transparent; color: #fff; font-weight: 600;
     box-shadow: 0 2px 10px rgba(79, 124, 255, .28);
   }
-  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); box-shadow: 0 4px 14px rgba(79, 124, 255, .36); }
   .btn.danger { background: rgba(153, 27, 27, .35); border-color: #b91c1c; color: #fecaca; font-weight: 600; }
   .btn.danger:hover:not(:disabled) { background: rgba(185, 28, 28, .55); }
+  .btn.run-toggle { min-width: 96px; }
   .btn.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
   .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
   .btn.ghost:hover:not(:disabled) { color: var(--text); background: var(--card); }
-  .lang-btn { min-width: 58px; font-weight: 600; letter-spacing: .3px; }
+  .lang-btn { min-width: 54px; font-weight: 600; letter-spacing: .3px; }
 
   /* Sidebar */
   .sidebar {
@@ -2678,24 +2689,65 @@ BATCH_HTML = r"""<!DOCTYPE html>
   }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 12px; display: flex; flex-direction: column; gap: 9px; min-width: 0;
+    padding: 10px 12px; display: flex; flex-direction: column; min-width: 0;
     box-shadow: 0 1px 0 rgba(255,255,255,.02) inset;
+    transition: border-color .18s var(--ease);
   }
-  .card.collapsed { gap: 0; padding-top: 9px; padding-bottom: 9px; }
+  .card:hover { border-color: var(--border-hi); }
   .card-title {
     font-size: 11px; font-weight: 700; color: var(--muted);
     text-transform: uppercase; letter-spacing: .6px;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
-    cursor: pointer; user-select: none;
+    cursor: pointer; user-select: none; min-height: 22px;
+    transition: color .15s var(--ease);
   }
   .card-title:hover { color: #cbd5e1; }
   .card-title-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .15s ease; color: var(--muted); flex-shrink: 0; }
+  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .22s var(--ease); color: var(--muted); flex-shrink: 0; }
   .card.collapsed .card-chev { transform: rotate(-90deg); }
-  .card-body { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-  .card.collapsed > .card-body { display: none; }
+  .card-body-wrap {
+    display: grid; grid-template-rows: 1fr; opacity: 1;
+    transition: grid-template-rows .24s var(--ease), opacity .18s var(--ease);
+  }
+  .card.collapsed > .card-body-wrap { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+  .card-body { display: flex; flex-direction: column; gap: 9px; min-width: 0; min-height: 0; overflow: hidden; padding-top: 9px; transition: padding-top .24s var(--ease); }
+  .card.collapsed > .card-body-wrap > .card-body { padding-top: 0; }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .field label { font-size: 11.5px; color: #b8c2d6; display: flex; justify-content: space-between; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .has-tip { text-decoration: none; }
+  .field label[data-tip], .field label[data-i18n-tip], .chk[data-tip], .chk[data-i18n-tip] { cursor: help; }
+  .chk[data-tip] input, .chk[data-i18n-tip] input { cursor: pointer; }
+  .region-box {
+    --region-h: 104px;
+    display: flex; flex-direction: column; min-width: 0;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    overflow: hidden; transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+  }
+  .region-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .14); }
+  .region-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 5px 8px; border-bottom: 1px solid var(--border); background: rgba(255,255,255,.02);
+  }
+  .region-title { font-size: 11px; font-weight: 600; color: #b8c2d6; cursor: help; }
+  .region-btn { padding: 2px 7px; font-size: 10.5px; }
+  .region-input-wrap { height: var(--region-h); min-height: 60px; display: flex; flex-direction: column; }
+  .region-input-wrap textarea {
+    flex: 1; width: 100%; height: 100%; min-height: 0; resize: none; border: 0; border-radius: 0;
+    background: transparent; color: var(--text); padding: 7px 9px; outline: none;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; line-height: 1.5;
+  }
+  .region-resizer-y {
+    height: 7px; cursor: row-resize; touch-action: none; user-select: none;
+    position: relative; background: transparent; border-top: 1px solid transparent;
+    transition: background-color .16s var(--ease), border-color .16s var(--ease);
+  }
+  .region-resizer-y::after {
+    content: ""; position: absolute; left: 50%; top: 50%; width: 28px; height: 2px;
+    transform: translate(-50%, -50%); border-radius: 2px; background: var(--border-hi);
+    transition: background-color .16s var(--ease), width .16s var(--ease);
+  }
+  .region-resizer-y:hover::after, .region-resizer-y.dragging::after { background: var(--accent); width: 42px; }
+  .region-resizer-y:hover, .region-resizer-y.dragging { background: rgba(79, 124, 255, .08); }
   .dir-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .dir-row input[type=text] { flex: 1; min-width: 0; }
   .dir-browse-btn { flex-shrink: 0; height: 29px; padding: 0 10px; font-size: 11.5px; }
@@ -2721,9 +2773,10 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .dir-status.loading .dir-status-dot { background: var(--accent); animation: pulse 1.2s infinite; }
   .field input[type=text], .field input[type=number], .field select, .field textarea {
     background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
-    padding: 6px 8px; font-size: 12px; outline: none; width: 100%; font-family: inherit; transition: border-color .14s;
+    padding: 6px 8px; font-size: 12px; outline: none; width: 100%; font-family: inherit;
+    transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
   }
-  .field textarea { resize: vertical; min-height: 44px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+  .field textarea { resize: none; min-height: 60px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
   .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .15); }
   .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
@@ -2850,8 +2903,13 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .st-item:hover .st-del { display: flex; }
   .empty-mini { grid-column: 1 / -1; text-align: center; font-size: 11.5px; color: var(--muted); padding: 12px 6px; border: 1px dashed var(--border); border-radius: 7px; }
 
-  .drawer { display: none; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
-  .drawer.show { display: flex; }
+  .drawer-wrap {
+    display: grid; grid-template-rows: 0fr; opacity: 0; pointer-events: none;
+    transition: grid-template-rows .24s var(--ease), opacity .18s var(--ease);
+  }
+  .drawer-wrap.show { grid-template-rows: 1fr; opacity: 1; pointer-events: auto; }
+  .drawer { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; }
+  .drawer-wrap.show > .drawer { padding-top: 8px; padding-bottom: 4px; border-top: 1px dashed var(--border); }
 
   /* Main content */
   .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 16px; gap: 12px; overflow: hidden; }
@@ -2879,18 +2937,36 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .prog-head { display: flex; align-items: center; gap: 10px; font-size: 12px; }
   .prog-file { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
   .bar-bg { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
-  .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--ok)); width: 0%; transition: width .25s ease; }
+  .bar-fill { position: relative; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--ok)); width: 0%; transition: width .32s var(--ease); overflow: hidden; }
+  .bar-fill.active::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.32), transparent);
+    transform: translateX(-100%);
+    animation: barShimmer 1.4s ease-in-out infinite;
+  }
+  @keyframes barShimmer { to { transform: translateX(100%); } }
   .pills { display: flex; flex-wrap: wrap; gap: 6px; }
   .pill { font-size: 11px; padding: 2px 9px; border-radius: 99px; background: var(--card); border: 1px solid var(--border); color: #cbd5e1; }
 
-  .workspace { flex: 1; display: grid; grid-template-rows: 1fr 164px; gap: 12px; min-height: 0; }
+  .workspace { --log-h: 168px; flex: 1; display: grid; grid-template-rows: minmax(180px, 1fr) 7px var(--log-h); min-height: 0; }
+  .workspace-resizer {
+    position: relative; cursor: row-resize; touch-action: none; user-select: none;
+    background: transparent;
+  }
+  .workspace-resizer::after {
+    content: ""; position: absolute; left: 50%; top: 50%; width: 42px; height: 2px;
+    transform: translate(-50%, -50%); border-radius: 2px; background: var(--border);
+    transition: background-color .16s var(--ease), width .16s var(--ease);
+  }
+  .workspace-resizer:hover::after, .workspace-resizer.dragging::after { background: var(--accent); width: 68px; }
   .gallery-card {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
     display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   }
   .gal-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
-  .tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; transition: .12s; display: inline-flex; align-items: center; gap: 5px; }
+  .tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .1s var(--ease-snappy); display: inline-flex; align-items: center; gap: 5px; }
   .tab:hover { color: var(--text); border-color: var(--border-hi); }
+  .tab:active { transform: scale(0.96); }
   .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .tab-cnt { font-size: 10.5px; opacity: .78; font-variant-numeric: tabular-nums; }
   .tab.active .tab-cnt { opacity: .92; }
@@ -2898,10 +2974,14 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .gal-empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 48px 16px; font-size: 12.5px; }
   .res-card {
     background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-    overflow: hidden; cursor: pointer; transition: .14s;
+    overflow: hidden; cursor: pointer;
+    transition: border-color .16s var(--ease), transform .18s var(--ease), box-shadow .18s var(--ease);
     display: flex; flex-direction: column; min-width: 0; align-self: start;
+    animation: cardPop .22s var(--ease) both;
   }
-  .res-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.32); }
+  .res-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 8px 20px rgba(0,0,0,.34); }
+  .res-card:active { transform: translateY(0) scale(0.985); }
+  @keyframes cardPop { from { opacity: 0; transform: translateY(4px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
   .res-thumb { position: relative; flex-shrink: 0; width: 100%; aspect-ratio: 1 / 1; padding: 6px; background: #080a0e; overflow: hidden; display: flex; align-items: center; justify-content: center; }
   .res-thumb img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block; border-radius: 4px; }
   .res-badge { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; color: #fff; background: #334155; }
@@ -2922,15 +3002,42 @@ BATCH_HTML = r"""<!DOCTYPE html>
 
   .log-card {
     background: #080a0f; border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 9px 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 11.5px; color: #b7c2d6; overflow-y: auto; white-space: pre-wrap; line-height: 1.55;
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  }
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 10px; border-bottom: 1px solid var(--border); background: var(--surface);
+    flex-shrink: 0;
+  }
+  .log-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  .log-body {
+    flex: 1; min-height: 0; padding: 8px 12px; overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px; color: #b7c2d6; white-space: pre-wrap; line-height: 1.55;
   }
 
   /* Lightbox modal */
-  .modal { position: fixed; inset: 0; background: rgba(5, 7, 11, .9); backdrop-filter: blur(4px); display: none; flex-direction: column; z-index: 50; }
-  .modal.show { display: flex; }
-  .modal-top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
-  .modal-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; min-height: 0; position: relative; overflow: hidden; cursor: default; }
+  .modal {
+    position: fixed; inset: 0; background: rgba(5, 7, 11, .9); backdrop-filter: blur(5px);
+    display: flex; flex-direction: column; z-index: 50;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .2s var(--ease), visibility .2s var(--ease);
+  }
+  .modal.show { opacity: 1; visibility: visible; pointer-events: auto; }
+  .modal-top {
+    display: flex; align-items: center; gap: 8px; padding: 10px 16px;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    transform: translateY(-6px); transition: transform .22s var(--ease);
+  }
+  .modal.show .modal-top { transform: translateY(0); }
+  .modal-body {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px;
+    min-height: 0; position: relative; overflow: hidden; cursor: default;
+    transform: scale(0.98); transition: transform .24s var(--ease);
+  }
+  .modal.show .modal-body { transform: scale(1); }
+  .dup-modal-panel { transform: scale(0.96) translateY(8px); transition: transform .24s var(--ease); }
+  .modal.show .dup-modal-panel { transform: scale(1) translateY(0); }
   .m-stage { display: inline-flex; align-items: center; justify-content: center; transform-origin: center center; cursor: grab; will-change: transform; }
   .m-stage.dragging { cursor: grabbing; }
   .m-stage img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; border-radius: 8px; pointer-events: none; user-select: none; -webkit-user-drag: none; }
@@ -2949,20 +3056,42 @@ BATCH_HTML = r"""<!DOCTYPE html>
     background: rgba(18, 22, 31, .72); border: 1px solid rgba(255,255,255,.16);
     color: #f1f5f9; font-size: 22px; line-height: 1; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
-    backdrop-filter: blur(6px); transition: .15s; user-select: none;
+    backdrop-filter: blur(6px); transition: background-color .16s var(--ease), border-color .16s var(--ease), transform .16s var(--ease), opacity .16s var(--ease); user-select: none;
   }
   .m-nav-btn:hover:not(:disabled) { background: rgba(79, 124, 255, .85); border-color: transparent; transform: translateY(-50%) scale(1.06); }
+  .m-nav-btn:active:not(:disabled) { transform: translateY(-50%) scale(0.96); }
   .m-nav-btn:disabled { opacity: .2; cursor: default; }
   .m-nav-btn.prev { left: 18px; }
   .m-nav-btn.next { right: 18px; }
 
   .toast {
-    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 10px);
     background: rgba(23, 29, 41, .97); border: 1px solid var(--border-hi);
     padding: 8px 16px; border-radius: 9px; font-size: 12px; opacity: 0; pointer-events: none;
-    transition: opacity .18s; z-index: 60; box-shadow: 0 8px 28px rgba(0,0,0,.45);
+    transition: opacity .2s var(--ease), transform .24s var(--ease); z-index: 80; box-shadow: 0 8px 28px rgba(0,0,0,.45);
   }
-  .toast.show { opacity: 1; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* Floating hover tooltip */
+  .ui-tooltip {
+    position: fixed; z-index: 120; max-width: 280px; pointer-events: none;
+    background: rgba(15, 20, 30, .96); color: #e2e8f0;
+    border: 1px solid var(--border-hi); border-radius: 7px;
+    padding: 6px 9px; font-size: 11.5px; line-height: 1.45;
+    white-space: pre-line; box-shadow: 0 8px 24px rgba(0,0,0,.5);
+    backdrop-filter: blur(8px);
+    opacity: 0; transform: translateY(4px) scale(0.97);
+    transition: opacity .15s var(--ease), transform .16s var(--ease);
+  }
+  .ui-tooltip.show { opacity: 1; transform: translateY(0) scale(1); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
   ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-thumb { background: #2c364a; border-radius: 4px; }
   ::-webkit-scrollbar-thumb:hover { background: #3b4863; }
@@ -2979,71 +3108,70 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <span class="state-pill"><span class="dot" id="stateDot"></span><span id="runStateText">Idle</span></span>
     <span class="pill" id="dirBadge">in: 0 · out: 0</span>
     <div class="spacer"></div>
-    <button class="btn sm lang-btn" id="btnLang" title="Switch language / 切换语言">中文</button>
-    <button class="btn sm" id="btnRefresh" data-i18n="btn_refresh" data-i18n-title="btn_refresh_tip" title="Rescan input / output / stamps folders and sync Fix Tool">↻ Refresh</button>
-    <button class="btn danger batch-only" id="btnStop" disabled data-i18n="btn_stop">Stop</button>
-    <button class="btn primary batch-only" id="btnStart" data-i18n="btn_start">▶ Start Batch</button>
+    <button class="btn sm lang-btn" id="btnLang" data-i18n-tip="tip_lang">中文</button>
+    <button class="btn sm" id="btnRefresh" data-i18n="btn_refresh" data-i18n-tip="btn_refresh_tip">↻ Refresh</button>
+    <button class="btn primary run-toggle batch-only" id="btnRunToggle" data-i18n="btn_start" data-i18n-tip="tip_run_start">▶ Start</button>
   </header>
 
   <div class="batch-view" id="batchView">
     <aside class="sidebar">
       <div class="card" data-card-id="batch_dirs">
-        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_dirs">Directories</span></span><span id="inCountLbl">0</span></div>
-        <div class="card-body">
+        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_dirs">Folders</span></span></div>
+        <div class="card-body-wrap"><div class="card-body">
         <div class="field">
-          <label><span data-i18n="lbl_input">input dir</span><span class="dir-status empty" id="dirStatusInput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <label data-i18n-tip="tip_dir_input"><span data-i18n="lbl_input">Input</span><span class="dir-status empty" id="dirStatusInput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirInput" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="input" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="input" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
           </div>
         </div>
         <div class="field">
-          <label><span data-i18n="lbl_output">output dir</span><span class="dir-status empty" id="dirStatusOutput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <label data-i18n-tip="tip_dir_output"><span data-i18n="lbl_output">Output</span><span class="dir-status empty" id="dirStatusOutput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirOutput" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="output" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="output" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
           </div>
         </div>
         <div class="field">
-          <label><span data-i18n="lbl_debug">debug dir</span><span class="dir-status empty" id="dirStatusDebug"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <label data-i18n-tip="tip_dir_debug"><span data-i18n="lbl_debug">Debug</span><span class="dir-status empty" id="dirStatusDebug"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirDebug" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="debug" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="debug" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
           </div>
         </div>
         <div class="field">
-          <label><span data-i18n="lbl_stamps">stamps dir</span><span class="dir-status empty" id="dirStatusStamps"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
+          <label data-i18n-tip="tip_dir_stamps"><span data-i18n="lbl_stamps">Templates</span><span class="dir-status empty" id="dirStatusStamps"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirStamps" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="stamps" data-i18n="btn_browse" data-i18n-title="btn_browse_tip" title="Choose folder">Browse</button>
+            <button type="button" class="btn sm dir-browse-btn" data-pick-key="stamps" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
           </div>
         </div>
-        </div>
+        </div></div>
       </div>
 
       <div class="card" data-card-id="batch_stamps">
         <div class="card-title">
           <span class="card-title-main"><span class="card-chev">▾</span><span><span data-i18n="sec_stamps">Templates</span> (<span id="stCount">0</span>)</span></span>
           <span style="display:flex;gap:5px">
-            <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-title="btn_discover_tip" title="Auto-discover & extract transparent templates with VLM">🤖 Discover</button>
-            <label class="btn sm" style="cursor:pointer"><span data-i18n="btn_upload">+ Upload</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
+            <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-tip="btn_discover_tip">AI Find</button>
+            <label class="btn sm" style="cursor:pointer" data-i18n-tip="tip_upload_stamp"><span data-i18n="btn_upload">+ Upload</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
           </span>
         </div>
-        <div class="card-body">
-        <div class="drawer" id="discoverDrawer">
+        <div class="card-body-wrap"><div class="card-body">
+        <div class="drawer-wrap" id="discoverDrawer"><div class="drawer">
           <div class="grid2">
-            <div class="field"><label data-i18n="lbl_disc_sample">Samples (0=all)</label><input type="number" id="discSample" value="24" min="0" /></div>
-            <div class="field"><label data-i18n="lbl_disc_min">Min images</label><input type="number" id="discMinImgs" value="2" min="1" /></div>
+            <div class="field"><label data-i18n="lbl_disc_sample" data-i18n-tip="tip_disc_sample">Sample count</label><input type="number" id="discSample" value="24" min="0" /></div>
+            <div class="field"><label data-i18n="lbl_disc_min" data-i18n-tip="tip_disc_min">Min images</label><input type="number" id="discMinImgs" value="2" min="1" /></div>
           </div>
-          <label class="chk"><span data-i18n="lbl_disc_um">Scan debug/_unmatched.txt only</span><input type="checkbox" id="discUnmatched" /></label>
-          <label class="chk"><span data-i18n="lbl_disc_crops">Save crops to debug/</span><input type="checkbox" id="discSaveCrops" /></label>
-          <label class="chk"><span data-i18n="lbl_disc_center">Scan center fallback</span><input type="checkbox" id="discCenter" /></label>
-          <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">Run VLM Auto-Discovery</button>
-        </div>
+          <label class="chk" data-i18n-tip="tip_disc_um"><span data-i18n="lbl_disc_um">Unmatched only</span><input type="checkbox" id="discUnmatched" /></label>
+          <label class="chk" data-i18n-tip="tip_disc_crops"><span data-i18n="lbl_disc_crops">Save crops</span><input type="checkbox" id="discSaveCrops" /></label>
+          <label class="chk" data-i18n-tip="tip_disc_center"><span data-i18n="lbl_disc_center">Check center</span><input type="checkbox" id="discCenter" /></label>
+          <button class="btn primary sm" id="btnDiscoverStart" data-i18n="btn_disc_start">Start AI Find</button>
+        </div></div>
         <div class="stamps-bulk-bar" id="stampsBulkBar" style="display:none">
           <span id="stampsBulkInfo"></span>
           <span class="stamps-bulk-actions">
-            <select id="stampsSort" class="stamps-sort-sel" data-i18n-title="st_sort_tip" title="Sort templates">
+            <select id="stampsSort" class="stamps-sort-sel" data-i18n-tip="st_sort_tip">
               <option value="name_asc" data-i18n="st_sort_name_asc">Name A→Z</option>
               <option value="name_desc" data-i18n="st_sort_name_desc">Name Z→A</option>
               <option value="fill_desc" data-i18n="st_sort_fill_desc">Fill % ↓</option>
@@ -3054,151 +3182,162 @@ BATCH_HTML = r"""<!DOCTYPE html>
               <option value="disabled_first" data-i18n="st_sort_disabled_first">Disabled first</option>
               <option value="group" data-i18n="st_sort_group">Dup group</option>
             </select>
-            <button type="button" class="btn sm" id="btnEnableAllStamps" data-i18n="btn_enable_all" data-i18n-title="btn_enable_all_tip" title="Enable all templates">Enable All</button>
-            <button type="button" class="btn sm" id="btnDisableAllStamps" data-i18n="btn_disable_all" data-i18n-title="btn_disable_all_tip" title="Disable all templates without deleting files">Disable All</button>
+            <button type="button" class="btn sm" id="btnEnableAllStamps" data-i18n="btn_enable_all" data-i18n-tip="btn_enable_all_tip">Enable All</button>
+            <button type="button" class="btn sm" id="btnDisableAllStamps" data-i18n="btn_disable_all" data-i18n-tip="btn_disable_all_tip">Disable All</button>
           </span>
         </div>
         <div class="stamps-dup-bar" id="stampsDupBar" style="display:none">
           <span id="stampsDupInfo"></span>
           <span class="stamps-bulk-actions">
-            <button type="button" class="btn sm" id="btnFilterDupStamps" data-i18n="btn_dup_filter">Dup only</button>
-            <button type="button" class="btn sm" id="btnOpenDupModal" data-i18n="btn_dup_manage">Deduplicate</button>
+            <button type="button" class="btn sm" id="btnFilterDupStamps" data-i18n="btn_dup_filter" data-i18n-tip="tip_dup_filter">Dup only</button>
+            <button type="button" class="btn sm" id="btnOpenDupModal" data-i18n="btn_dup_manage" data-i18n-tip="tip_dup_manage">Dedupe</button>
           </span>
         </div>
         <div class="stamps-grid" id="stampsGrid"></div>
-        </div>
+        </div></div>
       </div>
 
       <div class="card" data-card-id="batch_params">
-        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Matching & Inpainting</span></span></div>
-        <div class="card-body">
+        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Repair Settings</span></span></div>
+        <div class="card-body-wrap"><div class="card-body">
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_mode">Mode</label><select id="cfgMode"><option value="inpaint" data-i18n="opt_mode_inpaint">inpaint (recommended)</option><option value="auto" data-i18n="opt_mode_auto">auto (unblend first)</option></select></div>
-          <div class="field"><label data-i18n="lbl_cleanup">Backend</label><select id="cfgCleanup"><option value="lama" data-i18n="opt_clean_lama">LaMa (recommended)</option><option value="telea" data-i18n="opt_clean_telea">Telea (fast)</option><option value="none" data-i18n="opt_clean_none">none (detect only)</option></select></div>
+          <div class="field"><label data-i18n="lbl_mode" data-i18n-tip="tip_mode">Mode</label><select id="cfgMode"><option value="inpaint" data-i18n="opt_mode_inpaint">Inpaint</option><option value="auto" data-i18n="opt_mode_auto">Unblend</option></select></div>
+          <div class="field"><label data-i18n="lbl_cleanup" data-i18n-tip="tip_cleanup">Engine</label><select id="cfgCleanup"><option value="lama" data-i18n="opt_clean_lama">LaMa</option><option value="telea" data-i18n="opt_clean_telea">Telea</option><option value="none" data-i18n="opt_clean_none">Detect only</option></select></div>
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center">
-            <span data-i18n="lbl_lama_dev">LaMa Device</span>
+          <label data-i18n-tip="tip_lama_dev" style="display:flex;justify-content:space-between;align-items:center">
+            <span data-i18n="lbl_lama_dev">Device</span>
             <span id="lamaDevHint" style="font-size:10px;color:var(--muted);font-weight:400">-</span>
           </label>
           <select id="cfgLamaDevice">
-            <option value="auto" data-i18n="opt_dev_auto">auto (prefer GPU)</option>
-            <option value="cuda:0" data-i18n="opt_dev_cuda">cuda:0 (GPU VRAM)</option>
-            <option value="cpu" data-i18n="opt_dev_cpu">cpu (RAM / CPU only)</option>
+            <option value="auto" data-i18n="opt_dev_auto">Auto (GPU)</option>
+            <option value="cuda:0" data-i18n="opt_dev_cuda">cuda:0</option>
+            <option value="cpu" data-i18n="opt_dev_cpu">CPU</option>
           </select>
         </div>
         <div class="grid3">
-          <div class="field"><label data-i18n="lbl_min_s">Min scale</label><input type="number" id="cfgMinS" step="0.05" value="0.35" /></div>
-          <div class="field"><label data-i18n="lbl_max_s">Max scale</label><input type="number" id="cfgMaxS" step="0.05" value="2.50" /></div>
-          <div class="field"><label data-i18n="lbl_ang">Angle ±°</label><input type="number" id="cfgAng" step="1" value="16" /></div>
+          <div class="field"><label data-i18n="lbl_min_s" data-i18n-tip="tip_min_s">Min size</label><input type="number" id="cfgMinS" step="0.05" value="0.35" /></div>
+          <div class="field"><label data-i18n="lbl_max_s" data-i18n-tip="tip_max_s">Max size</label><input type="number" id="cfgMaxS" step="0.05" value="2.50" /></div>
+          <div class="field"><label data-i18n="lbl_ang" data-i18n-tip="tip_ang">Angle ±°</label><input type="number" id="cfgAng" step="1" value="16" /></div>
         </div>
         <div class="grid3">
-          <div class="field"><label data-i18n="lbl_thr">NCC thresh</label><input type="number" id="cfgThr" step="0.02" value="0.45" /></div>
-          <div class="field"><label data-i18n="lbl_edge_thr">Edge thresh</label><input type="number" id="cfgEdgeThr" step="0.02" value="0.40" /></div>
-          <div class="field"><label data-i18n="lbl_dilate">Dilate</label><input type="number" id="cfgDilate" step="1" value="2" /></div>
+          <div class="field"><label data-i18n="lbl_thr" data-i18n-tip="tip_thr">Match</label><input type="number" id="cfgThr" step="0.02" value="0.45" /></div>
+          <div class="field"><label data-i18n="lbl_edge_thr" data-i18n-tip="tip_edge_thr">Edge</label><input type="number" id="cfgEdgeThr" step="0.02" value="0.40" /></div>
+          <div class="field"><label data-i18n="lbl_dilate" data-i18n-tip="tip_dilate">Expand</label><input type="number" id="cfgDilate" step="1" value="2" /></div>
         </div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_mask_thr">Mask thresh</label><input type="number" id="cfgMaskThr" step="0.01" value="0.13" /></div>
-          <div class="field"><label data-i18n="lbl_close_k">Close (-1 auto)</label><input type="number" id="cfgCloseK" step="1" value="-1" /></div>
+          <div class="field"><label data-i18n="lbl_mask_thr" data-i18n-tip="tip_mask_thr">Mask cut</label><input type="number" id="cfgMaskThr" step="0.01" value="0.13" /></div>
+          <div class="field"><label data-i18n="lbl_close_k" data-i18n-tip="tip_close_k">Gap fill</label><input type="number" id="cfgCloseK" step="1" value="-1" /></div>
         </div>
-        <label class="chk" data-i18n-title="hint_resume" title="Resume is ON by default: existing files in output/ are skipped."><span data-i18n="lbl_overwrite">Overwrite existing (--overwrite)</span><input type="checkbox" id="cfgOverwrite" /></label>
-        <label class="chk"><span data-i18n="lbl_copy_um">Copy unmatched (--copy-unmatched)</span><input type="checkbox" id="cfgCopyUM" checked /></label>
-        <label class="chk"><span data-i18n="lbl_debug_out">Save debug images (--debug)</span><input type="checkbox" id="cfgDebug" checked /></label>
-        <label class="chk"><span data-i18n="lbl_multi">Multi-stamp per image (--multi-stamp)</span><input type="checkbox" id="cfgMulti" /></label>
-        <div class="field"><label data-i18n="lbl_texts">Text fallback (comma-sep, optional)</label><input type="text" id="cfgTexts" data-i18n-ph="ph_texts" placeholder="Leave empty to use image stamps only" /></div>
-        </div>
+        <label class="chk" data-i18n-tip="hint_resume"><span data-i18n="lbl_overwrite">Re-run done files</span><input type="checkbox" id="cfgOverwrite" /></label>
+        <label class="chk" data-i18n-tip="tip_copy_um"><span data-i18n="lbl_copy_um">Copy unmatched</span><input type="checkbox" id="cfgCopyUM" checked /></label>
+        <label class="chk" data-i18n-tip="tip_debug_out"><span data-i18n="lbl_debug_out">Save debug images</span><input type="checkbox" id="cfgDebug" checked /></label>
+        <label class="chk" data-i18n-tip="tip_multi"><span data-i18n="lbl_multi">Multiple watermarks</span><input type="checkbox" id="cfgMulti" /></label>
+        <div class="field"><label data-i18n="lbl_texts" data-i18n-tip="tip_texts">Text fallback</label><input type="text" id="cfgTexts" data-i18n-ph="ph_texts" placeholder="Comma-separated" /></div>
+        </div></div>
       </div>
 
       <div class="card" data-card-id="batch_vlm">
         <div class="card-title">
-          <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_vlm">VLM Model & Overlay Text</span></span>
+          <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_vlm">AI Detection (VLM)</span></span>
           <span style="display:flex;gap:4px">
-            <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm">Ping VLM</button>
+            <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm" data-i18n-tip="tip_test_vlm">Test</button>
           </span>
         </div>
-        <div class="card-body">
-        <label class="chk"><span data-i18n="lbl_use_vlm">Detect all overlaid text with VLM</span><input type="checkbox" id="cfgUseVlm" /></label>
-        <label class="chk" data-i18n-title="lbl_force_vlm_tip" title="Skip OpenCV template matching and send every image straight to VLM (keeps your template enabled/disabled state intact)"><span data-i18n="lbl_force_vlm">Skip templates, force VLM</span><input type="checkbox" id="cfgForceVlm" /></label>
-        <label class="chk"><span data-i18n="lbl_vlm_verify">Post-inpaint VLM verification</span><input type="checkbox" id="cfgVlmVerify" /></label>
-        <label class="chk"><span data-i18n="lbl_vlm_save_st">Auto-save clean VLM hits as stamps</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
-        <div class="field"><label data-i18n="lbl_vlm_url">API URL</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
-        <div class="field"><label data-i18n="lbl_vlm_model">Model</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
+        <div class="card-body-wrap"><div class="card-body">
+        <label class="chk" data-i18n-tip="tip_use_vlm"><span data-i18n="lbl_use_vlm">Detect overlay text</span><input type="checkbox" id="cfgUseVlm" /></label>
+        <label class="chk" data-i18n-tip="lbl_force_vlm_tip"><span data-i18n="lbl_force_vlm">AI only (skip stamps)</span><input type="checkbox" id="cfgForceVlm" /></label>
+        <label class="chk" data-i18n-tip="tip_vlm_verify"><span data-i18n="lbl_vlm_verify">Auto re-check</span><input type="checkbox" id="cfgVlmVerify" /></label>
+        <label class="chk" data-i18n-tip="tip_vlm_save_st"><span data-i18n="lbl_vlm_save_st">Save new hits</span><input type="checkbox" id="cfgVlmSaveStamps" /></label>
+        <div class="field"><label data-i18n="lbl_vlm_url" data-i18n-tip="tip_vlm_url">API URL</label><input type="text" id="cfgVlmUrl" value="http://127.0.0.1:8080/v1/chat/completions" /></div>
+        <div class="field"><label data-i18n="lbl_vlm_model" data-i18n-tip="tip_vlm_model">Model</label><input type="text" id="cfgVlmModel" value="basalt-model" /></div>
         <div class="grid2">
-          <div class="field"><label data-i18n="lbl_vlm_conc" data-i18n-title="lbl_vlm_conc_tip" title="Number of concurrent VLM requests (1-32)">Concurrency (def 1)</label><input type="number" id="cfgVlmConcurrency" value="1" min="1" max="32" step="1" /></div>
-          <div class="field"><label data-i18n="lbl_vlm_pad">Box pad px (def 12)</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_conc" data-i18n-tip="lbl_vlm_conc_tip">Parallel</label><input type="number" id="cfgVlmConcurrency" value="1" min="1" max="32" step="1" /></div>
+          <div class="field"><label data-i18n="lbl_vlm_pad" data-i18n-tip="tip_vlm_pad">Box pad</label><input type="number" id="cfgVlmPad" value="12" min="0" /></div>
         </div>
-        <div class="drawer show" id="vlmAdvDrawer">
-          <div class="grid2">
-            <div class="field">
-              <label data-i18n="lbl_think_mode">Thinking mode</label>
-              <select id="cfgVlmThinkMode">
-                <option value="auto" data-i18n="opt_think_auto">auto (server default)</option>
-                <option value="off" data-i18n="opt_think_off">off (disable)</option>
-                <option value="on" data-i18n="opt_think_on">on (enable)</option>
-              </select>
-            </div>
-            <div class="field"><label data-i18n="lbl_think_budget">Think Budget (-1 auto)</label><input type="number" id="cfgVlmThinkBudget" value="-1" min="-1" step="128" /></div>
-          </div>
-          <div class="grid2">
-            <div class="field"><label data-i18n="lbl_max_tokens">Max Tokens (def 1024)</label><input type="number" id="cfgVlmMaxTokens" value="1024" min="128" step="128" /></div>
-            <div class="field"><label data-i18n="lbl_temp">Temperature (def 0.0)</label><input type="number" id="cfgVlmTemp" value="0.0" min="0" max="2" step="0.1" /></div>
-          </div>
-          <div class="grid2">
-            <div class="field"><label data-i18n="lbl_max_side">Max side (def 1600, 0=orig)</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
-            <div class="field"><label data-i18n="lbl_timeout">Timeout (s)</label><input type="number" id="cfgVlmTimeout" value="60" min="5" step="5" /></div>
-          </div>
+        <div class="grid2">
           <div class="field">
-            <label data-i18n="lbl_img_fmt">Image encoding</label>
-            <select id="cfgVlmImgFmt">
-              <option value="jpg:90" data-i18n="opt_fmt_jpg90">JPEG 90 (default)</option>
-              <option value="jpg:95" data-i18n="opt_fmt_jpg95">JPEG 95 (high quality)</option>
-              <option value="png:100" data-i18n="opt_fmt_png">PNG (lossless)</option>
+            <label data-i18n="lbl_think_mode" data-i18n-tip="tip_think_mode">Thinking</label>
+            <select id="cfgVlmThinkMode">
+              <option value="auto" data-i18n="opt_think_auto">Auto</option>
+              <option value="off" data-i18n="opt_think_off">Off</option>
+              <option value="on" data-i18n="opt_think_on">On</option>
             </select>
           </div>
-          <div class="field">
-            <label data-i18n="lbl_extra_json">Extra JSON payload (optional)</label>
+          <div class="field"><label data-i18n="lbl_think_budget" data-i18n-tip="tip_think_budget">Think cap</label><input type="number" id="cfgVlmThinkBudget" value="-1" min="-1" step="128" /></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label data-i18n="lbl_max_tokens" data-i18n-tip="tip_max_tokens">Max tokens</label><input type="number" id="cfgVlmMaxTokens" value="1024" min="128" step="128" /></div>
+          <div class="field"><label data-i18n="lbl_temp" data-i18n-tip="tip_temp">Randomness</label><input type="number" id="cfgVlmTemp" value="0.0" min="0" max="2" step="0.1" /></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label data-i18n="lbl_max_side" data-i18n-tip="tip_max_side">Max side</label><input type="number" id="cfgVlmMaxSide" value="1600" min="0" step="128" /></div>
+          <div class="field"><label data-i18n="lbl_timeout" data-i18n-tip="tip_timeout">Timeout (s)</label><input type="number" id="cfgVlmTimeout" value="60" min="5" step="5" /></div>
+        </div>
+        <div class="field">
+          <label data-i18n="lbl_img_fmt" data-i18n-tip="tip_img_fmt">Image format</label>
+          <select id="cfgVlmImgFmt">
+            <option value="jpg:90" data-i18n="opt_fmt_jpg90">JPEG 90</option>
+            <option value="jpg:95" data-i18n="opt_fmt_jpg95">JPEG 95</option>
+            <option value="png:100" data-i18n="opt_fmt_png">PNG</option>
+          </select>
+        </div>
+        <div class="region-box" id="regionVlmExtra">
+          <div class="region-head">
+            <span class="region-title" data-i18n="lbl_extra_json" data-i18n-tip="tip_extra_json">Extra JSON</span>
+            <button type="button" class="btn sm ghost region-btn" id="btnFormatExtra" data-i18n="btn_format_json" data-i18n-tip="tip_format_json">Format</button>
+          </div>
+          <div class="region-input-wrap">
             <textarea id="cfgVlmExtra" placeholder='{"top_p": 0.9}'></textarea>
           </div>
+          <div class="region-resizer-y" id="extraJsonResizer" data-i18n-tip="tip_region_resize_y"></div>
         </div>
-        </div>
+        </div></div>
       </div>
     </aside>
-    <div class="sidebar-resizer" id="sidebarResizer" data-i18n-title="resizer_tip" title="Drag to resize sidebar (double-click to reset)"></div>
+    <div class="sidebar-resizer" id="sidebarResizer" data-i18n-tip="resizer_tip"></div>
 
     <main class="main">
       <div class="stats-row">
         <div class="stat-box"><div class="k" data-i18n="stat_done">Total / Done</div><div class="v" id="stDone">0 / 0</div></div>
-        <div class="stat-box ok"><div class="k" data-i18n="stat_ok">Repaired</div><div class="v" id="stOk">0</div></div>
-        <div class="stat-box vlm"><div class="k" data-i18n="stat_vlm">VLM Fallback</div><div class="v" id="stVlm">0</div></div>
+        <div class="stat-box ok"><div class="k" data-i18n="stat_ok">Template</div><div class="v" id="stOk">0</div></div>
+        <div class="stat-box vlm"><div class="k" data-i18n="stat_vlm">AI</div><div class="v" id="stVlm">0</div></div>
         <div class="stat-box um"><div class="k" data-i18n="stat_um">Unmatched</div><div class="v" id="stUm">0</div></div>
-        <div class="stat-box rv"><div class="k" data-i18n="stat_rv">Needs Review</div><div class="v" id="stRv">0</div></div>
-        <div class="stat-box"><div class="k" data-i18n="stat_time">Elapsed / ETA</div><div class="v" id="stTime" style="font-size:15px;margin-top:6px">0s</div></div>
+        <div class="stat-box rv"><div class="k" data-i18n="stat_rv">Check</div><div class="v" id="stRv">0</div></div>
+        <div class="stat-box"><div class="k" data-i18n="stat_time">Time</div><div class="v" id="stTime" style="font-size:15px;margin-top:6px">0s</div></div>
       </div>
 
       <div class="progress-card">
         <div class="prog-head">
           <b id="progPct">0%</b>
-          <span class="prog-file" id="progFile">Ready...</span>
+          <span class="prog-file" id="progFile">Ready</span>
         </div>
         <div class="bar-bg"><div class="bar-fill" id="progBar"></div></div>
         <div class="pills" id="tplPills"></div>
       </div>
 
-      <div class="workspace">
+      <div class="workspace" id="workspaceGrid">
         <div class="gallery-card">
           <div class="gal-head">
             <button class="tab active" data-tab="all"><span data-i18n="tab_all">All</span> <span class="tab-cnt" id="cntAll">0</span></button>
             <button class="tab" data-tab="ok"><span data-i18n="tab_ok">Template</span> <span class="tab-cnt" id="cntOk">0</span></button>
-            <button class="tab" data-tab="vlm"><span data-i18n="tab_vlm">VLM</span> <span class="tab-cnt" id="cntVlm">0</span></button>
+            <button class="tab" data-tab="vlm"><span data-i18n="tab_vlm">AI</span> <span class="tab-cnt" id="cntVlm">0</span></button>
             <button class="tab" data-tab="unmatched"><span data-i18n="tab_um">Unmatched</span> <span class="tab-cnt" id="cntUm">0</span></button>
-            <button class="tab" data-tab="review"><span data-i18n="tab_rv">Review</span> <span class="tab-cnt" id="cntRv">0</span></button>
+            <button class="tab" data-tab="review"><span data-i18n="tab_rv">Check</span> <span class="tab-cnt" id="cntRv">0</span></button>
             <button class="tab" data-tab="skipped"><span data-i18n="tab_skip">Skipped</span> <span class="tab-cnt" id="cntSkip">0</span></button>
             <div class="spacer"></div>
-            <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip">Click any card to compare before / after / debug</span>
+            <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip" data-i18n-tip="gal_tip_detail">Click card to compare</span>
           </div>
           <div class="gal-grid" id="galGrid"></div>
         </div>
-        <div class="log-card" id="logBox">Ready.</div>
+        <div class="workspace-resizer" id="workspaceResizer" data-i18n-tip="tip_ws_resize"></div>
+        <div class="log-card">
+          <div class="log-head">
+            <span class="log-title" data-i18n="sec_log">Log</span>
+            <button type="button" class="btn sm ghost region-btn" id="btnCopyLog" data-i18n="btn_copy_log" data-i18n-tip="tip_copy_log">Copy</button>
+          </div>
+          <div class="log-body" id="logBox">Ready.</div>
+        </div>
       </div>
     </main>
   </div>
@@ -3214,30 +3353,33 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <span class="m-badge" id="mBadge">-</span>
     <span class="pill" id="mInfo">-</span>
     <div class="spacer"></div>
-    <button class="btn sm" id="mReprocess" data-i18n="btn_reprocess" data-i18n-title="btn_reprocess_tip" title="Re-run watermark removal on this image from input/ using current settings">↻ Reprocess</button>
-    <button class="btn sm" id="mForceVlm" style="border-color:rgba(245,158,11,.48);color:#fcd34d" data-i18n="btn_force_vlm" data-i18n-title="btn_force_vlm_tip" title="Skip templates and re-run watermark removal on this image via VLM directly">↻ Force VLM</button>
-    <button class="btn sm danger" id="mRestore" data-i18n="btn_restore">Restore Original</button>
-    <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix">Open in Fix Tool →</button>
-    <button class="btn sm active" data-view="compare" data-i18n="view_cmp">Split</button>
-    <button class="btn sm" data-view="output" data-i18n="view_out">Output</button>
-    <button class="btn sm" data-view="input" data-i18n="view_in">Original</button>
-    <button class="btn sm" data-view="debug" data-i18n="view_dbg">Debug</button>
+    <button class="btn sm" id="mReprocess" data-i18n="btn_reprocess" data-i18n-tip="btn_reprocess_tip">↻ Retry</button>
+    <button class="btn sm" id="mForceVlm" style="border-color:rgba(245,158,11,.48);color:#fcd34d" data-i18n="btn_force_vlm" data-i18n-tip="btn_force_vlm_tip">↻ AI</button>
+    <button class="btn sm danger" id="mRestore" data-i18n="btn_restore" data-i18n-tip="tip_restore">Restore</button>
+    <button class="btn sm primary" id="mSendFix" data-i18n="btn_send_fix" data-i18n-tip="tip_send_fix">Fix →</button>
+    <div class="seg-group">
+      <button class="seg-btn active" data-view="compare" data-i18n="view_cmp">Split</button>
+      <button class="seg-btn" data-view="output" data-i18n="view_out">After</button>
+      <button class="seg-btn" data-view="input" data-i18n="view_in">Before</button>
+      <button class="seg-btn" data-view="debug" data-i18n="view_dbg">Debug</button>
+    </div>
+    <button type="button" class="btn sm" id="mClose" data-i18n="btn_close">Close</button>
   </div>
   <div class="modal-body" id="mBodyWrap" style="padding:0">
-    <button class="m-nav-btn prev" id="mPrev" data-i18n-title="btn_prev_tip" title="Prev (←)">‹</button>
+    <button class="m-nav-btn prev" id="mPrev" data-i18n-tip="btn_prev_tip">‹</button>
     <div id="mBody" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:16px;position:relative;overflow:hidden"></div>
-    <button class="m-nav-btn next" id="mNext" data-i18n-title="btn_next_tip" title="Next (→)">›</button>
+    <button class="m-nav-btn next" id="mNext" data-i18n-tip="btn_next_tip">›</button>
   </div>
 </div>
 <div class="modal" id="dupModal">
   <div class="dup-modal-panel" id="dupModalPanel">
     <div class="dup-modal-head">
-      <b data-i18n="dup_modal_title">Duplicate Template Groups</b>
+      <b data-i18n="dup_modal_title">Duplicate Templates</b>
       <span class="pill" id="dupModalSummary">-</span>
       <div class="spacer"></div>
       <button type="button" class="btn sm" id="btnDupDisableAll" data-i18n="btn_dup_disable_all">Disable Extras</button>
       <button type="button" class="btn sm danger" id="btnDupDeleteAll" data-i18n="btn_dup_delete_all">Delete Extras</button>
-      <button type="button" class="btn sm" id="btnDupClose" data-i18n="btn_close">Close (Esc)</button>
+      <button type="button" class="btn sm" id="btnDupClose" data-i18n="btn_close">Close</button>
     </div>
     <div class="dup-modal-body" id="dupModalBody"></div>
   </div>
@@ -3247,22 +3389,25 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <b id="smTitle">-</b>
     <span class="m-badge" id="smBadge">-</span>
     <span class="pill" id="smInfo">-</span>
-    <button type="button" class="pill" id="smDupPill" style="display:none;cursor:pointer;border-color:rgba(245,158,11,.5);color:#fcd34d" data-i18n-title="dup_badge_tip">-</button>
+    <button type="button" class="pill" id="smDupPill" style="display:none;cursor:pointer;border-color:rgba(245,158,11,.5);color:#fcd34d" data-i18n-tip="dup_badge_tip">-</button>
     <div class="spacer"></div>
-    <button type="button" class="btn sm active" data-stbg="checker" data-i18n="st_bg_checker">Grid</button>
-    <button type="button" class="btn sm" data-stbg="dark" data-i18n="st_bg_dark">Dark</button>
-    <button type="button" class="btn sm" data-stbg="light" data-i18n="st_bg_light">Light</button>
+    <div class="seg-group">
+      <button type="button" class="seg-btn active" data-stbg="checker" data-i18n="st_bg_checker">Grid</button>
+      <button type="button" class="seg-btn" data-stbg="dark" data-i18n="st_bg_dark">Dark</button>
+      <button type="button" class="seg-btn" data-stbg="light" data-i18n="st_bg_light">Light</button>
+    </div>
     <button type="button" class="btn sm" id="smToggle">-</button>
     <button type="button" class="btn sm danger" id="smDelete" data-i18n="btn_del_stamp">Delete</button>
-    <button type="button" class="btn sm" id="smClose" data-i18n="btn_close">Close (Esc)</button>
+    <button type="button" class="btn sm" id="smClose" data-i18n="btn_close">Close</button>
   </div>
   <div class="modal-body" id="smBody">
-    <button type="button" class="m-nav-btn prev" id="smPrev" data-i18n-title="btn_prev_tip" title="Prev (←)">‹</button>
+    <button type="button" class="m-nav-btn prev" id="smPrev" data-i18n-tip="btn_prev_tip">‹</button>
     <div class="st-prev-stage bg-checker" id="smStage"><img id="smImg" alt="" /></div>
-    <button type="button" class="m-nav-btn next" id="smNext" data-i18n-title="btn_next_tip" title="Next (→)">›</button>
+    <button type="button" class="m-nav-btn next" id="smNext" data-i18n-tip="btn_next_tip">›</button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
 
 <script>
 const TOKEN = __TOKEN__;
@@ -3270,140 +3415,228 @@ const $ = (id) => document.getElementById(id);
 
 const I18N = {
   zh: {
-    nav_batch: "批量处理", nav_fix: "手动补刀",
-    btn_refresh: "↻ 刷新", btn_refresh_tip: "重新扫描 input / output / stamps 目录并同步补刀台",
-    btn_stop: "停止任务", btn_start: "▶ 开始批处理",
-    sec_dirs: "目录设置", lbl_input: "input 目录", lbl_output: "output 目录", lbl_debug: "debug 目录", lbl_stamps: "stamps 模板目录",
-    btn_browse: "浏览", btn_browsing: "选择中...", btn_browse_tip: "打开选择文件夹弹窗",
-    dir_checking: "检测中...", dir_unset: "未设置", dir_missing_err: "目录不存在", dir_missing_auto: "未创建",
-    dir_not_dir: "不是目录", dir_read_err: "读取失败", dir_load_err: "全部读取失败",
-    dir_tip_auto: "目录尚未创建，运行任务时会自动创建", dir_tip_input_excl: "（已排除 output/debug/stamps）",
-    sec_stamps: "水印模板", btn_discover: "🤖 自动发现", btn_discover_tip: "调用 VLM 自动发现并提取透明水印模板", btn_upload: "+ 上传",
-    lbl_disc_sample: "采样数 (0=全扫)", lbl_disc_min: "最少出现图数", lbl_disc_um: "仅扫 debug/_unmatched.txt",
-    lbl_disc_crops: "保存裁块到 debug/", lbl_disc_center: "未命中时加扫中心", btn_disc_start: "开始 VLM 自动发现模板",
-    sec_params: "匹配与修补参数", lbl_mode: "修补模式", lbl_cleanup: "修补后端",
-    opt_mode_inpaint: "inpaint (推荐)", opt_mode_auto: "auto (逆混合优先)",
-    opt_clean_lama: "LaMa (推荐)", opt_clean_telea: "Telea (快速)", opt_clean_none: "none (仅检测)",
-    lbl_lama_dev: "LaMa 计算设备", opt_dev_auto: "auto (自动优先显卡)", opt_dev_cuda: "cuda:0 (加载到显存 GPU)", opt_dev_cpu: "cpu (仅内存 / CPU)",
-    lbl_min_s: "最小缩放", lbl_max_s: "最大缩放", lbl_ang: "角度半宽",
-    lbl_thr: "NCC 阈值", lbl_edge_thr: "边缘阈值", lbl_dilate: "掩膜膨胀",
-    lbl_mask_thr: "掩膜阈值", lbl_close_k: "闭运算 (-1自动)",
-    lbl_overwrite: "覆盖已有成品 (--overwrite)",
-    hint_resume: "已默认开启断点续跑：output/ 中已完成的图片会自动跳过。",
-    hint_overwrite: "已开启覆盖模式：将重新处理并覆盖 output/ 中的同名文件。",
-    lbl_copy_um: "未匹配原样复制 (--copy-unmatched)", lbl_debug_out: "输出调试框图 (--debug)",
-    lbl_multi: "单图多模板 (--multi-stamp)", lbl_texts: "文字兜底（逗号分隔，可选）", ph_texts: "留空则仅用图片模板",
-    sec_vlm: "VLM 模型与叠加文字检测", btn_model_opts: "⚙ 模型参数", btn_test_vlm: "测试连接",
-    lbl_use_vlm: "启用 VLM 检测所有叠加文字", lbl_force_vlm: "跳过模板，强制走 VLM", lbl_force_vlm_tip: "整批跳过 OpenCV 模板匹配，每张图直接走 VLM（保留当前模板启用/禁用配置）", lbl_vlm_verify: "修补后 VLM 自动验收复修", lbl_vlm_save_st: "VLM 命中新水印自动存为模板",
-    lbl_vlm_url: "API 地址", lbl_vlm_model: "模型名", lbl_vlm_conc: "并发请求数 (默认1)", lbl_vlm_conc_tip: "同时发起的 VLM 请求数（1–32），需服务端支持并发（如 llama.cpp --parallel / vLLM）", lbl_vlm_pad: "框外扩 px (默认12)",
-    lbl_think_mode: "思考模式", lbl_think_budget: "Think Budget (-1默认)",
-    opt_think_auto: "auto (跟随服务)", opt_think_off: "off (关闭思考)", opt_think_on: "on (开启思考)",
-    lbl_max_tokens: "Max Tokens (默认1024)", lbl_temp: "Temperature (默认0.0)",
-    lbl_max_side: "最长边 (默认1600, 0原图)", lbl_timeout: "超时 (s)", lbl_img_fmt: "发送图像编码格式",
-    opt_fmt_jpg90: "JPEG 90 (默认推荐)", opt_fmt_jpg95: "JPEG 95 (高质量)", opt_fmt_png: "PNG (无损)",
-    lbl_extra_json: "附加 JSON 参数（可选）",
-    stat_done: "总计 / 已完成", stat_ok: "成功修复", stat_vlm: "VLM 兜底", stat_um: "未匹配", stat_rv: "待复核", stat_time: "耗时 / 剩余",
-    tab_all: "全部", tab_ok: "模板命中", tab_vlm: "VLM", tab_um: "未匹配", tab_rv: "待复核", tab_skip: "跳过",
-    gal_tip: "点击卡片对比原图 / 成品 / 调试框",
-    gal_empty: "暂无结果，配置好左侧参数后点击「开始批处理」。",
-    stamps_empty: "暂无模板，可点「+ 上传」或「🤖 自动发现」",
-    btn_send_fix: "送去补刀 →", btn_reprocess: "↻ 重新去水印", btn_reprocessing: "处理中...", btn_reprocess_tip: "使用左侧当前参数和启用模板，从 input/ 原图对本张重新执行去水印", btn_force_vlm: "↻ 强制 VLM", btn_force_vlm_tip: "跳过模板匹配，直接调用 VLM 对本张原图重新去水印", btn_restore: "恢复原图", btn_restored: "已恢复原图", view_cmp: "分屏对比", view_out: "成品", view_in: "原图", view_dbg: "调试框图", btn_close: "关闭 (Esc)",
-    btn_del_stamp: "删除", btn_disable_stamp: "禁用（不主动比对，保留文件；命中时仍可自动生成新模板）", btn_enable_stamp: "重新启用此模板",
-    btn_enable_all: "全部启用", btn_disable_all: "全部禁用",
-    btn_enable_all_tip: "一键启用当前目录下的所有模板", btn_disable_all_tip: "一键禁用当前目录下的所有模板（不删除文件）",
-    st_sort_tip: "模板列表排序方式",
+    nav_batch: "批量", nav_fix: "补刀",
+    tip_lang: "切换中英文",
+    btn_refresh: "↻ 刷新", btn_refresh_tip: "重扫目录并同步到补刀页",
+    btn_stop: "■ 停止", btn_start: "▶ 开始",
+    tip_run_start: "开始批量去水印", tip_run_stop: "处理完当前这张后安全停止",
+    sec_dirs: "目录",
+    lbl_input: "输入", lbl_output: "输出", lbl_debug: "调试", lbl_stamps: "模板",
+    tip_dir_input: "放待处理的原图（支持子目录）",
+    tip_dir_output: "处理后的成品保存位置（不存在会自动创建）",
+    tip_dir_debug: "保存检测框和日志的位置（不存在会自动创建）",
+    tip_dir_stamps: "放水印透明模板 PNG 的位置",
+    btn_browse: "选择", btn_browsing: "选择中...", btn_browse_tip: "打开文件夹选择框",
+    dir_checking: "检测中...", dir_unset: "未设置", dir_missing_err: "不存在", dir_missing_auto: "待创建",
+    dir_not_dir: "不是目录", dir_read_err: "读取失败", dir_load_err: "加载失败",
+    dir_tip_auto: "运行时会自动创建此文件夹", dir_tip_input_excl: "（已排除输出/调试/模板目录）",
+    sec_stamps: "水印模板",
+    btn_discover: "AI 找模板", btn_discover_tip: "用 AI 自动扫描图片并抠出透明水印模板",
+    btn_upload: "+ 上传", tip_upload_stamp: "上传一张水印模板图片",
+    lbl_disc_sample: "抽样张数", tip_disc_sample: "随机抽多少张图来找模板，填 0 表示全扫",
+    lbl_disc_min: "最少出现", tip_disc_min: "至少在几张图里出现才算水印模板",
+    lbl_disc_um: "只扫未匹配", tip_disc_um: "只扫描上次没命中的图片（debug/_unmatched.txt）",
+    lbl_disc_crops: "保存裁图", tip_disc_crops: "把切出的候选图存到 debug/ 方便查看",
+    lbl_disc_center: "补扫中心", tip_disc_center: "四角没找到时，再多扫一下画面中间",
+    btn_disc_start: "开始扫描",
+    sec_params: "修补参数",
+    lbl_mode: "模式", tip_mode: "智能补全：直接擦除重画（推荐）\n逆混合：先尝试算回原色再补全",
+    opt_mode_inpaint: "智能补全", opt_mode_auto: "逆混合优先",
+    lbl_cleanup: "引擎", tip_cleanup: "LaMa：画质最好（推荐）\nTelea：速度快，适合细小文字\n仅检测：只出框图不修改图片",
+    opt_clean_lama: "LaMa", opt_clean_telea: "Telea", opt_clean_none: "仅检测",
+    lbl_lama_dev: "设备", tip_lama_dev: "运行 LaMa 的硬件；auto 会优先用显卡",
+    opt_dev_auto: "自动（优先显卡）", opt_dev_cuda: "cuda:0（显存）", opt_dev_cpu: "CPU（内存）",
+    lbl_min_s: "最小比例", tip_min_s: "模板缩小的最低倍率，默认 0.35",
+    lbl_max_s: "最大比例", tip_max_s: "模板放大的最高倍率，默认 2.50",
+    lbl_ang: "角度 ±°", tip_ang: "允许水印左右旋转的角度范围，默认 16°",
+    lbl_thr: "匹配阈值", tip_thr: "越高越严格，误删更少但可能漏掉（默认 0.45）",
+    lbl_edge_thr: "轮廓阈值", tip_edge_thr: "用来复核水印轮廓，减少纯色区误检（默认 0.40）",
+    lbl_dilate: "外扩像素", tip_dilate: "把擦除范围向外多扩几像素，防止留白边（默认 2）",
+    lbl_mask_thr: "选区阈值", tip_mask_thr: "模板透明度低于此值的噪点不擦除（默认 0.13）",
+    lbl_close_k: "补缝强度", tip_close_k: "填补水印笔画间细缝，-1 表示自动判断",
+    lbl_overwrite: "重跑已处理图",
+    hint_resume: "默认会跳过输出目录里已有的图；开启后会全部重跑并覆盖（--overwrite）",
+    hint_overwrite: "已开启覆盖模式：输出目录里的同名图将被重新处理",
+    lbl_copy_um: "未命中也复制", tip_copy_um: "没找到水印的图也原样复制到输出目录（--copy-unmatched）",
+    lbl_debug_out: "保存调试图", tip_debug_out: "把检测框画到图上存进调试目录，方便排查（--debug）",
+    lbl_multi: "多水印叠加", tip_multi: "一张图里同时有多种不同水印时开启（--multi-stamp）",
+    lbl_texts: "文字兜底", tip_texts: "没有截图模板时，临时用系统字体渲染这些文字去匹配（逗号分隔）",
+    ph_texts: "可选，多个用逗号隔开",
+    sec_vlm: "AI 检测 (VLM)", btn_model_opts: "模型参数",
+    btn_test_vlm: "测试", tip_test_vlm: "发一条测试请求，检查 AI 服务通不通",
+    lbl_use_vlm: "用 AI 找文字", tip_use_vlm: "模板没命中时，调用视觉模型找后贴文字（避开衣服/海报等原有文字）",
+    lbl_force_vlm: "只用 AI 检测", lbl_force_vlm_tip: "跳过模板匹配，直接全部走 AI（不改动现有模板开关）",
+    lbl_vlm_verify: "修完自动复查", tip_vlm_verify: "修好后让 AI 再看一眼，有残留就自动扩框重修一次",
+    lbl_vlm_save_st: "新水印存模板", tip_vlm_save_st: "AI 发现背景干净的新水印时，自动抠出透明模板存下来",
+    lbl_vlm_url: "接口地址", tip_vlm_url: "OpenAI 兼容接口地址，例如本地 llama.cpp / vLLM",
+    lbl_vlm_model: "模型名", tip_vlm_model: "传给接口的模型名称",
+    lbl_vlm_conc: "并发数", lbl_vlm_conc_tip: "同时发起的 AI 请求数（1–32，默认 1）；需服务端支持并发",
+    lbl_vlm_pad: "框外扩 px", tip_vlm_pad: "AI 框出的范围往外多扩几像素（默认 12）",
+    lbl_think_mode: "思考模式", tip_think_mode: "找框任务建议关掉，速度更快、不容易截断",
+    lbl_think_budget: "思考上限", tip_think_budget: "-1 跟随服务，0 关闭思考，正数为最大思考长度",
+    opt_think_auto: "默认", opt_think_off: "关闭", opt_think_on: "开启",
+    lbl_max_tokens: "最大输出", tip_max_tokens: "AI 单次回复的最大长度（默认 1024）",
+    lbl_temp: "随机度", tip_temp: "越低越稳定，找水印建议保持 0.0",
+    lbl_max_side: "发图最长边", tip_max_side: "发给 AI 前缩放图片（默认 1600，填 0 传原图）；不影响最终修补清晰度",
+    lbl_timeout: "超时 (秒)", tip_timeout: "等待 AI 回复的最长秒数（默认 60）",
+    lbl_img_fmt: "发图格式", tip_img_fmt: "JPEG 省流量更快，PNG 无损画质更好",
+    opt_fmt_jpg90: "JPEG 90", opt_fmt_jpg95: "JPEG 95", opt_fmt_png: "PNG 无损",
+    lbl_extra_json: "附加参数 (JSON)", tip_extra_json: "额外合并到请求体里的 JSON 字段，例如 {\"top_p\": 0.9}",
+    btn_format_json: "格式化", tip_format_json: "校验并美化 JSON 格式",
+    tip_region_resize_y: "上下拖拽调整输入框区域高度（双击重置）",
+    tip_ws_resize: "上下拖拽调整画廊与日志区域比例（双击重置）",
+    sec_log: "日志", btn_copy_log: "复制", tip_copy_log: "复制当前全部日志",
+    stat_done: "进度", stat_ok: "模板修复", stat_vlm: "AI 修复", stat_um: "未命中", stat_rv: "待检查", stat_time: "耗时",
+    tab_all: "全部", tab_ok: "模板", tab_vlm: "AI", tab_um: "未命中", tab_rv: "待检查", tab_skip: "跳过",
+    gal_tip: "点击卡片对比", gal_tip_detail: "点击任意卡片可分屏对比原图、成品和调试框",
+    gal_empty: "暂无结果，点右上角「开始」运行批处理",
+    stamps_empty: "暂无模板，可点「+ 上传」或「AI 找模板」",
+    btn_send_fix: "补刀 →", tip_send_fix: "在手动补刀页打开这张图继续精修",
+    btn_reprocess: "↻ 重跑", btn_reprocessing: "处理中...", btn_reprocess_tip: "用当前左侧参数，从原图单独重跑这一张",
+    btn_force_vlm: "↻ AI 重跑", btn_force_vlm_tip: "跳过模板，直接用 AI 从原图重跑这一张",
+    btn_restore: "恢复原图", tip_restore: "用输入目录里的原图替换当前输出文件", btn_restored: "已恢复",
+    view_cmp: "对比", view_out: "成品", view_in: "原图", view_dbg: "调试", btn_close: "关闭",
+    btn_del_stamp: "删除", btn_disable_stamp: "禁用（保留文件，不主动比对）", btn_enable_stamp: "启用此模板",
+    btn_enable_all: "全启", btn_disable_all: "全禁",
+    btn_enable_all_tip: "启用当前所有模板", btn_disable_all_tip: "禁用当前所有模板（不删除文件）",
+    st_sort_tip: "排序方式",
     st_sort_name_asc: "名称 A→Z", st_sort_name_desc: "名称 Z→A",
     st_sort_fill_desc: "占比 高→低", st_sort_fill_asc: "占比 低→高",
     st_sort_mtime_desc: "最新优先", st_sort_mtime_asc: "最早优先",
     st_sort_active_first: "启用优先", st_sort_disabled_first: "禁用优先",
-    st_sort_group: "重复组聚合",
-    btn_dup_filter: "仅看重复", btn_dup_manage: "整理重复",
-    dup_modal_title: "疑似重复水印分组",
-    btn_dup_disable_all: "全部保留选中并禁用其余", btn_dup_delete_all: "全部保留选中并删除其余",
+    st_sort_group: "重复组",
+    btn_dup_filter: "仅重复", tip_dup_filter: "只显示疑似重复的模板",
+    btn_dup_manage: "整理", tip_dup_manage: "打开分组对比弹窗，一键清理重复模板",
+    dup_modal_title: "疑似重复模板",
+    btn_dup_disable_all: "禁用其余", btn_dup_delete_all: "删除其余",
     btn_dup_disable_grp: "禁用其余", btn_dup_delete_grp: "删除其余",
-    dup_keep_badge: "推荐", dup_empty: "未检测到疑似重复的水印模板。",
-    dup_badge_tip: "点击查看同组重复模板并一键整理",
-    st_bg_checker: "棋盘格", st_bg_dark: "深底", st_bg_light: "浅底",
-    st_active_badge: "启用中", st_btn_disable: "禁用", st_btn_enable: "重新启用",
-    st_off_badge: "已禁用", st_off_tip: "已禁用（不主动比对，命中时仍可自动生成新模板）",
-    resizer_tip: "左右拖拽调整侧边栏宽度（双击恢复默认）",
+    dup_keep_badge: "推荐", dup_empty: "没发现重复模板",
+    dup_badge_tip: "点击查看同组模板并整理",
+    st_bg_checker: "棋盘", st_bg_dark: "深底", st_bg_light: "浅底",
+    st_active_badge: "启用", st_btn_disable: "禁用", st_btn_enable: "启用",
+    st_off_badge: "已禁", st_off_tip: "已禁用（保留文件，不主动比对）",
+    resizer_tip: "拖拽调整侧栏宽度（双击重置）",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
-    state_idle: "空闲", state_run: "运行中...", state_disc: "自动发现中...",
-    prog_wait: "等待启动...", prog_done: "已完成", prog_cur: "正在处理: ",
-    log_ready: "就绪。配置好左侧参数后点击「开始批处理」。",
-    log_starting: "正在启动批处理任务...", prog_init: "正在初始化...",
-    cmp_orig: "原图", cmp_out: "成品", pending_unit: "张待处理", skip_lbl: "跳过",
-    no_dbg: "此图片没有调试框图（未开启 --debug 或跳过）",
-    mode_sparse_core: "稀疏核心", mode_convex_hull: "实心凸包", mode_standard: "常规", mode_error: "读取失败",
-    lbl_badge_skip: "跳过", lbl_badge_um: "未匹配", lbl_badge_restored: "已恢复",
+    state_idle: "空闲", state_run: "运行中", state_disc: "找模板中",
+    prog_wait: "等待开始", prog_done: "已完成", prog_cur: "正在处理: ",
+    log_ready: "就绪。点右上角「开始」运行批处理。",
+    log_starting: "正在启动...", prog_init: "初始化中...",
+    cmp_orig: "原图", cmp_out: "成品", pending_unit: "张", skip_lbl: "跳过",
+    no_dbg: "这张图没有调试框图",
+    mode_sparse_core: "稀疏", mode_convex_hull: "实心", mode_standard: "常规", mode_error: "损坏",
+    lbl_badge_skip: "跳过", lbl_badge_um: "未命中", lbl_badge_restored: "已恢复",
   },
   en: {
-    nav_batch: "Batch", nav_fix: "Fix Tool",
-    btn_refresh: "↻ Refresh", btn_refresh_tip: "Rescan input / output / stamps folders and sync Fix Tool",
-    btn_stop: "Stop", btn_start: "▶ Start Batch",
-    sec_dirs: "Directories", lbl_input: "input dir", lbl_output: "output dir", lbl_debug: "debug dir", lbl_stamps: "stamps dir",
-    btn_browse: "Browse", btn_browsing: "Picking...", btn_browse_tip: "Open folder selection dialog",
-    dir_checking: "Checking...", dir_unset: "Not set", dir_missing_err: "Not found", dir_missing_auto: "Not created",
-    dir_not_dir: "Not a dir", dir_read_err: "Read error", dir_load_err: "All failed",
-    dir_tip_auto: "Folder does not exist yet; it will be created automatically when running", dir_tip_input_excl: " (excludes output/debug/stamps)",
-    sec_stamps: "Templates", btn_discover: "🤖 Discover", btn_discover_tip: "Auto-discover & extract transparent templates with VLM", btn_upload: "+ Upload",
-    lbl_disc_sample: "Samples (0=all)", lbl_disc_min: "Min images", lbl_disc_um: "Scan debug/_unmatched.txt only",
-    lbl_disc_crops: "Save crops to debug/", lbl_disc_center: "Scan center fallback", btn_disc_start: "Run VLM Auto-Discovery",
-    sec_params: "Matching & Inpainting", lbl_mode: "Mode", lbl_cleanup: "Backend",
-    opt_mode_inpaint: "inpaint (recommended)", opt_mode_auto: "auto (unblend first)",
-    opt_clean_lama: "LaMa (recommended)", opt_clean_telea: "Telea (fast)", opt_clean_none: "none (detect only)",
-    lbl_lama_dev: "LaMa Device", opt_dev_auto: "auto (prefer GPU)", opt_dev_cuda: "cuda:0 (GPU VRAM)", opt_dev_cpu: "cpu (RAM / CPU only)",
-    lbl_min_s: "Min scale", lbl_max_s: "Max scale", lbl_ang: "Angle ±°",
-    lbl_thr: "NCC thresh", lbl_edge_thr: "Edge thresh", lbl_dilate: "Dilate",
-    lbl_mask_thr: "Mask thresh", lbl_close_k: "Close (-1 auto)",
-    lbl_overwrite: "Overwrite existing (--overwrite)",
-    hint_resume: "Resume is ON by default: existing files in output/ are skipped.",
-    hint_overwrite: "Overwrite is ON: existing files in output/ will be reprocessed.",
-    lbl_copy_um: "Copy unmatched (--copy-unmatched)", lbl_debug_out: "Save debug images (--debug)",
-    lbl_multi: "Multi-stamp per image (--multi-stamp)", lbl_texts: "Text fallback (comma-sep, optional)", ph_texts: "Leave empty to use image stamps only",
-    sec_vlm: "VLM Model & Overlay Text", btn_model_opts: "⚙ Model Opts", btn_test_vlm: "Ping VLM",
-    lbl_use_vlm: "Detect all overlaid text with VLM", lbl_force_vlm: "Skip templates, force VLM", lbl_force_vlm_tip: "Skip OpenCV template matching and send every image straight to VLM (keeps your template enabled/disabled state intact)", lbl_vlm_verify: "Post-inpaint VLM verification", lbl_vlm_save_st: "Auto-save clean VLM hits as stamps",
-    lbl_vlm_url: "API URL", lbl_vlm_model: "Model", lbl_vlm_conc: "Concurrency (def 1)", lbl_vlm_conc_tip: "Max concurrent VLM requests (1-32); requires server-side parallelism (e.g. llama.cpp --parallel / vLLM)", lbl_vlm_pad: "Box pad px (def 12)",
-    lbl_think_mode: "Thinking mode", lbl_think_budget: "Think Budget (-1 auto)",
-    opt_think_auto: "auto (server default)", opt_think_off: "off (disable)", opt_think_on: "on (enable)",
-    lbl_max_tokens: "Max Tokens (def 1024)", lbl_temp: "Temperature (def 0.0)",
-    lbl_max_side: "Max side (def 1600, 0=orig)", lbl_timeout: "Timeout (s)", lbl_img_fmt: "Image encoding",
-    opt_fmt_jpg90: "JPEG 90 (default)", opt_fmt_jpg95: "JPEG 95 (high quality)", opt_fmt_png: "PNG (lossless)",
-    lbl_extra_json: "Extra JSON payload (optional)",
-    stat_done: "Total / Done", stat_ok: "Repaired", stat_vlm: "VLM Fallback", stat_um: "Unmatched", stat_rv: "Needs Review", stat_time: "Elapsed / ETA",
-    tab_all: "All", tab_ok: "Template", tab_vlm: "VLM", tab_um: "Unmatched", tab_rv: "Review", tab_skip: "Skipped",
-    gal_tip: "Click any card to compare before / after / debug",
-    gal_empty: "No results yet. Adjust settings on the left and click Start Batch.",
-    stamps_empty: "No templates yet. Click + Upload or 🤖 Discover.",
-    btn_send_fix: "Open in Fix Tool →", btn_reprocess: "↻ Reprocess", btn_reprocessing: "Processing...", btn_reprocess_tip: "Re-run watermark removal on this image from input/ using current sidebar settings and active templates", btn_force_vlm: "↻ Force VLM", btn_force_vlm_tip: "Skip template matching and re-run watermark removal on this image via VLM directly", btn_restore: "Restore Original", btn_restored: "Restored", view_cmp: "Split", view_out: "Output", view_in: "Original", view_dbg: "Debug", btn_close: "Close (Esc)",
-    btn_del_stamp: "Delete", btn_disable_stamp: "Disable (skip active matching, keep file; may still be auto-captured as new template)", btn_enable_stamp: "Re-enable template",
-    btn_enable_all: "Enable All", btn_disable_all: "Disable All",
-    btn_enable_all_tip: "Enable all templates in the current stamps folder", btn_disable_all_tip: "Disable all templates without deleting files",
-    st_sort_tip: "Sort templates",
+    nav_batch: "Batch", nav_fix: "Fix",
+    tip_lang: "Switch language",
+    btn_refresh: "↻ Refresh", btn_refresh_tip: "Rescan folders and sync Fix tab",
+    btn_stop: "■ Stop", btn_start: "▶ Start",
+    tip_run_start: "Start batch watermark removal", tip_run_stop: "Stop safely after current image",
+    sec_dirs: "Folders",
+    lbl_input: "Input", lbl_output: "Output", lbl_debug: "Debug", lbl_stamps: "Templates",
+    tip_dir_input: "Source images folder (subfolders supported)",
+    tip_dir_output: "Where cleaned images are saved (auto-created)",
+    tip_dir_debug: "Where debug boxes and logs are saved (auto-created)",
+    tip_dir_stamps: "Folder holding transparent PNG watermark templates",
+    btn_browse: "Pick", btn_browsing: "Picking...", btn_browse_tip: "Choose folder",
+    dir_checking: "Checking...", dir_unset: "Not set", dir_missing_err: "Missing", dir_missing_auto: "Auto-create",
+    dir_not_dir: "Not a folder", dir_read_err: "Read error", dir_load_err: "All failed",
+    dir_tip_auto: "Will be created automatically when you run", dir_tip_input_excl: " (excludes output/debug/stamps)",
+    sec_stamps: "Templates",
+    btn_discover: "AI Find", btn_discover_tip: "Scan images with AI and extract transparent templates",
+    btn_upload: "+ Upload", tip_upload_stamp: "Upload a watermark template image",
+    lbl_disc_sample: "Samples", tip_disc_sample: "How many images to scan (0 = all)",
+    lbl_disc_min: "Min hits", tip_disc_min: "Minimum images a watermark must appear in",
+    lbl_disc_um: "Unmatched only", tip_disc_um: "Only scan images listed in debug/_unmatched.txt",
+    lbl_disc_crops: "Save crops", tip_disc_crops: "Save candidate crops into debug/ for review",
+    lbl_disc_center: "Check center", tip_disc_center: "Also scan image center if corners miss",
+    btn_disc_start: "Start Scan",
+    sec_params: "Repair Settings",
+    lbl_mode: "Mode", tip_mode: "Inpaint: erase & rebuild (best)\nUnblend: try reversing transparency first",
+    opt_mode_inpaint: "Inpaint", opt_mode_auto: "Unblend",
+    lbl_cleanup: "Engine", tip_cleanup: "LaMa: best quality (recommended)\nTelea: fast fallback\nDetect only: save boxes without editing",
+    opt_clean_lama: "LaMa", opt_clean_telea: "Telea", opt_clean_none: "Detect only",
+    lbl_lama_dev: "Device", tip_lama_dev: "Hardware for LaMa; Auto picks GPU when available",
+    opt_dev_auto: "Auto (GPU)", opt_dev_cuda: "cuda:0 (VRAM)", opt_dev_cpu: "CPU (RAM)",
+    lbl_min_s: "Min size", tip_min_s: "Smallest template scale factor (default 0.35)",
+    lbl_max_s: "Max size", tip_max_s: "Largest template scale factor (default 2.50)",
+    lbl_ang: "Angle ±°", tip_ang: "Max rotation search range in degrees (default 16)",
+    lbl_thr: "Match", tip_thr: "Higher = stricter matching, fewer false hits (default 0.45)",
+    lbl_edge_thr: "Edge", tip_edge_thr: "Edge verification cutoff to cut false hits (default 0.40)",
+    lbl_dilate: "Expand", tip_dilate: "Expand erased mask outward by N pixels (default 2)",
+    lbl_mask_thr: "Mask cut", tip_mask_thr: "Ignore faint template pixels below this alpha (default 0.13)",
+    lbl_close_k: "Gap fill", tip_close_k: "Close thin gaps in strokes (-1 = auto)",
+    lbl_overwrite: "Re-run done files",
+    hint_resume: "Existing output files are skipped by default. Turn on to reprocess & overwrite (--overwrite).",
+    hint_overwrite: "Overwrite ON: existing output files will be reprocessed.",
+    lbl_copy_um: "Copy unmatched", tip_copy_um: "Copy images without hits to output as-is (--copy-unmatched)",
+    lbl_debug_out: "Save debug images", tip_debug_out: "Save detection box previews to debug/ (--debug)",
+    lbl_multi: "Multiple watermarks", tip_multi: "Match more than one watermark type per image (--multi-stamp)",
+    lbl_texts: "Text fallback", tip_texts: "Optional font-rendered text to match when no image template exists (comma-separated)",
+    ph_texts: "Optional, comma-separated",
+    sec_vlm: "AI Detection (VLM)", btn_model_opts: "Model Opts",
+    btn_test_vlm: "Test", tip_test_vlm: "Ping the AI server to verify connectivity",
+    lbl_use_vlm: "Detect overlay text", tip_use_vlm: "Ask a vision model to find pasted text while ignoring real-world text",
+    lbl_force_vlm: "AI only (skip stamps)", lbl_force_vlm_tip: "Skip templates and send every image straight to AI (keeps template toggles intact)",
+    lbl_vlm_verify: "Auto re-check", tip_vlm_verify: "Re-check repaired areas with AI and retry once if residue remains",
+    lbl_vlm_save_st: "Save new hits", tip_vlm_save_st: "Auto-extract clean AI hits as transparent templates",
+    lbl_vlm_url: "API URL", tip_vlm_url: "OpenAI-compatible endpoint (e.g. local llama.cpp / vLLM)",
+    lbl_vlm_model: "Model", tip_vlm_model: "Model name sent in API requests",
+    lbl_vlm_conc: "Parallel", lbl_vlm_conc_tip: "Concurrent AI requests (1-32, default 1). Requires server parallelism.",
+    lbl_vlm_pad: "Box pad", tip_vlm_pad: "Extra padding pixels around AI boxes (default 12)",
+    lbl_think_mode: "Thinking", tip_think_mode: "Turn off for faster box detection and fewer truncated replies",
+    lbl_think_budget: "Think cap", tip_think_budget: "-1 server default, 0 off, >0 token cap",
+    opt_think_auto: "Auto", opt_think_off: "Off", opt_think_on: "On",
+    lbl_max_tokens: "Max tokens", tip_max_tokens: "Max tokens per AI response (default 1024)",
+    lbl_temp: "Randomness", tip_temp: "Lower is more consistent; keep 0.0 for detection",
+    lbl_max_side: "Max side", tip_max_side: "Resize sent images (default 1600, 0 = original). Final output stays full-res.",
+    lbl_timeout: "Timeout (s)", tip_timeout: "Request timeout in seconds (default 60)",
+    lbl_img_fmt: "Image format", tip_img_fmt: "JPEG is smaller & faster; PNG is lossless",
+    opt_fmt_jpg90: "JPEG 90", opt_fmt_jpg95: "JPEG 95", opt_fmt_png: "PNG",
+    lbl_extra_json: "Extra JSON", tip_extra_json: "Extra JSON fields merged into the request body, e.g. {\"top_p\": 0.9}",
+    btn_format_json: "Format", tip_format_json: "Validate and pretty-print JSON",
+    tip_region_resize_y: "Drag to resize this input region (double-click to reset)",
+    tip_ws_resize: "Drag to resize Gallery vs Log height (double-click to reset)",
+    sec_log: "Log", btn_copy_log: "Copy", tip_copy_log: "Copy all log text",
+    stat_done: "Progress", stat_ok: "Template", stat_vlm: "AI", stat_um: "Unmatched", stat_rv: "Check", stat_time: "Time",
+    tab_all: "All", tab_ok: "Template", tab_vlm: "AI", tab_um: "Unmatched", tab_rv: "Check", tab_skip: "Skipped",
+    gal_tip: "Click card to compare", gal_tip_detail: "Click any card to compare before, after, and debug boxes",
+    gal_empty: "No results yet. Click Start to run a batch.",
+    stamps_empty: "No templates yet. Click + Upload or AI Find.",
+    btn_send_fix: "Fix →", tip_send_fix: "Open this image in the manual Fix tab",
+    btn_reprocess: "↻ Retry", btn_reprocessing: "Working...", btn_reprocess_tip: "Re-run this image from original using current settings",
+    btn_force_vlm: "↻ AI", btn_force_vlm_tip: "Skip templates and re-run this image with AI",
+    btn_restore: "Restore", tip_restore: "Replace output with original image from input/", btn_restored: "Restored",
+    view_cmp: "Split", view_out: "After", view_in: "Before", view_dbg: "Debug", btn_close: "Close",
+    btn_del_stamp: "Delete", btn_disable_stamp: "Disable (keep file, skip matching)", btn_enable_stamp: "Enable template",
+    btn_enable_all: "All On", btn_disable_all: "All Off",
+    btn_enable_all_tip: "Enable all templates", btn_disable_all_tip: "Disable all templates (keeps files)",
+    st_sort_tip: "Sort order",
     st_sort_name_asc: "Name A→Z", st_sort_name_desc: "Name Z→A",
     st_sort_fill_desc: "Fill % ↓", st_sort_fill_asc: "Fill % ↑",
     st_sort_mtime_desc: "Newest", st_sort_mtime_asc: "Oldest",
-    st_sort_active_first: "Active first", st_sort_disabled_first: "Disabled first",
+    st_sort_active_first: "Active first", st_sort_disabled_first: "Off first",
     st_sort_group: "Dup group",
-    btn_dup_filter: "Dup only", btn_dup_manage: "Deduplicate",
-    dup_modal_title: "Duplicate Template Groups",
-    btn_dup_disable_all: "Keep Selected & Disable Extras", btn_dup_delete_all: "Keep Selected & Delete Extras",
+    btn_dup_filter: "Dups", tip_dup_filter: "Show suspected duplicates only",
+    btn_dup_manage: "Dedupe", tip_dup_manage: "Compare duplicate groups and clean up",
+    dup_modal_title: "Duplicate Templates",
+    btn_dup_disable_all: "Disable Extras", btn_dup_delete_all: "Delete Extras",
     btn_dup_disable_grp: "Disable Extras", btn_dup_delete_grp: "Delete Extras",
-    dup_keep_badge: "Best", dup_empty: "No duplicate watermark templates detected.",
-    dup_badge_tip: "Click to compare this duplicate group and deduplicate",
+    dup_keep_badge: "Best", dup_empty: "No duplicates found",
+    dup_badge_tip: "View duplicate group",
     st_bg_checker: "Grid", st_bg_dark: "Dark", st_bg_light: "Light",
-    st_active_badge: "Active", st_btn_disable: "Disable", st_btn_enable: "Enable",
-    st_off_badge: "Off", st_off_tip: "Disabled (skipped in active matching; new template may still be auto-captured)",
+    st_active_badge: "On", st_btn_disable: "Disable", st_btn_enable: "Enable",
+    st_off_badge: "Off", st_off_tip: "Disabled (file kept, skipped in matching)",
     resizer_tip: "Drag to resize sidebar (double-click to reset)",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
-    state_idle: "Idle", state_run: "Running...", state_disc: "Discovering...",
-    prog_wait: "Ready...", prog_done: "Done", prog_cur: "Processing: ",
-    log_ready: "Ready. Adjust settings on the left and click Start Batch.",
-    log_starting: "Starting batch job...", prog_init: "Initializing...",
-    cmp_orig: "Original", cmp_out: "Output", pending_unit: "images", skip_lbl: "Skipped",
-    no_dbg: "No debug image for this item (--debug disabled or skipped)",
-    mode_sparse_core: "Sparse Core", mode_convex_hull: "Convex Hull", mode_standard: "Standard", mode_error: "Read Error",
-    lbl_badge_skip: "Skip", lbl_badge_um: "Unmatched", lbl_badge_restored: "Restored",
+    state_idle: "Idle", state_run: "Running", state_disc: "Scanning",
+    prog_wait: "Ready", prog_done: "Done", prog_cur: "Working: ",
+    log_ready: "Ready. Click Start to run a batch.",
+    log_starting: "Starting...", prog_init: "Initializing...",
+    cmp_orig: "Before", cmp_out: "After", pending_unit: "imgs", skip_lbl: "Skip",
+    no_dbg: "No debug image available",
+    mode_sparse_core: "Sparse", mode_convex_hull: "Solid", mode_standard: "Standard", mode_error: "Error",
+    lbl_badge_skip: "Skip", lbl_badge_um: "Miss", lbl_badge_restored: "Restored",
   },
 };
 
@@ -3441,8 +3674,9 @@ let pollTimer = null;
 function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key; }
 
 function renderInCount() {
-  if (lastInputCount !== null) {
-    $("inCountLbl").textContent = `${lastInputCount} ${t("pending_unit")}`;
+  const el = $("inCountLbl");
+  if (el && lastInputCount !== null) {
+    el.textContent = `${lastInputCount} ${t("pending_unit")}`;
   }
 }
 
@@ -3619,6 +3853,7 @@ function applyLang() {
   $("btnLang").textContent = lang === "en" ? "中文" : "EN";
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-tip]").forEach((el) => { el.setAttribute("data-tip", t(el.dataset.i18nTip)); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   renderInCount();
   if (lastDirStats) renderDirStats(lastDirStats);
@@ -4347,14 +4582,21 @@ function applyStatus(s) {
   const pct = s.total > 0 ? Math.round((s.done / s.total) * 100) : 0;
   $("progPct").textContent = s.discover_running ? "VLM" : `${pct}%`;
   $("progBar").style.width = `${s.discover_running ? 100 : pct}%`;
+  $("progBar").classList.toggle("active", busy);
   $("progFile").textContent = busy ? `${t("prog_cur")}${s.current_file}` : (s.total > 0 ? t("prog_done") : t("prog_wait"));
 
   const dot = $("stateDot");
   dot.className = "dot" + (s.discover_running ? " disc" : (s.running ? " run" : ""));
   $("runStateText").textContent = s.discover_running ? t("state_disc") : (s.running ? t("state_run") : t("state_idle"));
-  $("btnStart").disabled = busy;
+  const runBtn = $("btnRunToggle");
+  if (runBtn) {
+    runBtn.dataset.busy = busy ? "1" : "0";
+    runBtn.classList.toggle("danger", busy);
+    runBtn.classList.toggle("primary", !busy);
+    runBtn.textContent = busy ? t("btn_stop") : t("btn_start");
+    runBtn.setAttribute("data-tip", busy ? t("tip_run_stop") : t("tip_run_start"));
+  }
   $("btnDiscoverStart").disabled = busy;
-  $("btnStop").disabled = !busy;
 
   const pills = $("tplPills");
   pills.innerHTML = "";
@@ -4874,7 +5116,13 @@ function collectBatchCfg() {
   };
 }
 
-$("btnStart").onclick = async () => {
+$("btnRunToggle").onclick = async () => {
+  const isBusy = $("btnRunToggle").dataset.busy === "1";
+  if (isBusy) {
+    await apiPost("/api/stop");
+    toast(lang === "en" ? "Stopping..." : "正在停止...");
+    return;
+  }
   const cfg = collectBatchCfg();
   savePrefs();
   lastLogCount = 0; lastResCount = 0; allResults = []; renderGallery();
@@ -4886,11 +5134,33 @@ $("btnStart").onclick = async () => {
   poll();
   pollTimer = setInterval(poll, 700);
 };
-
-$("btnStop").onclick = async () => {
-  await apiPost("/api/stop");
-  toast(lang === "en" ? "Stopping..." : "正在停止...");
-};
+if ($("mClose")) $("mClose").onclick = closeModal;
+if ($("btnFormatExtra")) {
+  $("btnFormatExtra").onclick = () => {
+    const el = $("cfgVlmExtra");
+    const raw = (el.value || "").trim();
+    if (!raw) return toast(lang === "en" ? "Nothing to format" : "当前为空");
+    try {
+      const obj = JSON.parse(raw);
+      el.value = JSON.stringify(obj, null, 2);
+      savePrefs(true);
+      toast(lang === "en" ? "JSON formatted" : "已格式化");
+    } catch (e) {
+      toast((lang === "en" ? "Invalid JSON: " : "JSON 格式有误：") + e.message, 3200);
+    }
+  };
+}
+if ($("btnCopyLog")) {
+  $("btnCopyLog").onclick = async () => {
+    const txt = $("logBox").textContent || "";
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast(lang === "en" ? "Log copied" : "已复制日志");
+    } catch {
+      toast(lang === "en" ? "Copy failed" : "复制失败");
+    }
+  };
+}
 
 $("btnRefresh").onclick = () => doRefresh();
 document.querySelectorAll(".nav-tab").forEach((b) => {
@@ -5085,6 +5355,129 @@ window.addEventListener("message", (e) => {
   });
   bar.addEventListener("dblclick", () => applySidebarWidth(SIDEBAR_DEFAULT_W, true));
   window.addEventListener("resize", () => applySidebarWidth(sidebarW, false));
+})();
+
+(function wireVerticalResizers() {
+  function bindY(barId, targetEl, cssVar, storageKey, defH, minH, maxFn, invert) {
+    const bar = $(barId);
+    if (!bar || !targetEl) return;
+    let curH = Number(localStorage.getItem(storageKey));
+    if (!Number.isFinite(curH) || curH < minH) curH = defH;
+    const apply = (h, persist = false) => {
+      const maxH = Math.max(minH, maxFn());
+      const eff = Math.round(Math.max(minH, Math.min(maxH, h)));
+      targetEl.style.setProperty(cssVar, `${eff}px`);
+      if (persist) { curH = eff; localStorage.setItem(storageKey, String(eff)); }
+    };
+    apply(curH, false);
+    let dragging = false, startY = 0, startH = curH;
+    const onMove = (e) => {
+      if (!dragging) return;
+      const dy = e.clientY - startY;
+      curH = startH + (invert ? -dy : dy);
+      apply(curH, false);
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove("dragging");
+      document.body.classList.remove("resizing-y");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      apply(curH, true);
+    };
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragging = true;
+      startY = e.clientY;
+      const raw = parseFloat(getComputedStyle(targetEl).getPropertyValue(cssVar));
+      startH = Number.isFinite(raw) ? raw : curH;
+      bar.classList.add("dragging");
+      document.body.classList.add("resizing-y");
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+    bar.addEventListener("dblclick", () => apply(defH, true));
+    window.addEventListener("resize", () => apply(curH, false));
+  }
+  bindY("workspaceResizer", $("workspaceGrid"), "--log-h", "wm_log_h", 168, 86, () => Math.floor(window.innerHeight * 0.58), true);
+  bindY("extraJsonResizer", $("regionVlmExtra"), "--region-h", "wm_extra_json_h", 104, 60, () => 420, false);
+})();
+
+(function wireTooltips() {
+  const tip = $("uiTooltip");
+  if (!tip) return;
+  let activeEl = null, showTimer = null;
+  function getTipText(el) {
+    if (!el) return "";
+    if (el.hasAttribute("title")) {
+      const tv = el.getAttribute("title");
+      if (tv) el.setAttribute("data-tip", tv);
+      el.removeAttribute("title");
+    }
+    return el.getAttribute("data-tip") || "";
+  }
+  function findTipTarget(node) {
+    let cur = node;
+    while (cur && cur !== document.body) {
+      if (cur.nodeType === 1 && (cur.hasAttribute("data-tip") || cur.hasAttribute("title"))) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  function place(el) {
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    const gap = 7;
+    let left = r.left + (r.width - tw) / 2;
+    let top = r.top - th - gap;
+    if (top < 8) top = r.bottom + gap;
+    left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+    top = Math.max(8, Math.min(window.innerHeight - th - 8, top));
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+  function showFor(el) {
+    const txt = getTipText(el);
+    if (!txt) return;
+    tip.textContent = txt;
+    place(el);
+    tip.classList.add("show");
+  }
+  function hide() {
+    clearTimeout(showTimer);
+    activeEl = null;
+    tip.classList.remove("show");
+  }
+  document.addEventListener("pointerover", (e) => {
+    const el = findTipTarget(e.target);
+    if (!el || el === activeEl) return;
+    clearTimeout(showTimer);
+    activeEl = el;
+    getTipText(el);
+    showTimer = setTimeout(() => { if (activeEl === el) showFor(el); }, 140);
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (!activeEl) return;
+    const next = findTipTarget(e.relatedTarget);
+    if (next === activeEl) return;
+    hide();
+  });
+  document.addEventListener("focusin", (e) => {
+    const el = findTipTarget(e.target);
+    if (!el) return;
+    clearTimeout(showTimer);
+    activeEl = el;
+    getTipText(el);
+    showTimer = setTimeout(() => { if (activeEl === el) showFor(el); }, 160);
+  });
+  document.addEventListener("focusout", hide);
+  document.addEventListener("pointerdown", hide);
+  window.addEventListener("scroll", hide, true);
+  window.addEventListener("blur", hide);
 })();
 
 (async function boot() {
