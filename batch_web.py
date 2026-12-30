@@ -128,6 +128,12 @@ class BatchManager:
         self._stamp_dup_cache: Dict[str, Tuple[Tuple[Tuple[str, float, int], ...], List[Dict[str, object]]]] = {}
         self._pick_lock = threading.Lock()
         self._reprocess_lock = threading.Lock()
+        self._lama_lock = threading.Lock()
+        self._stamps_lock = threading.Lock()
+        self._priority_pending = 0
+        self._priority_lock = threading.Lock()
+        self._priority_done: set[str] = set()
+        self._active_rel_keys: set[str] = set()
         self._fix_init_lock = threading.Lock()
         self.lama_box: List[object] = [None]
         self.fix_wb: Optional[fg.WorkbenchState] = None
@@ -410,6 +416,17 @@ class BatchManager:
                 unmatched_file=dbg_dir / "_unmatched.txt",
             )
         return wb
+
+    def sync_fix_images(self) -> Dict[str, object]:
+        """Lightweight incremental sync of output/ images into the embedded Fix workbench."""
+        with self.lock:
+            wb = self.fix_wb
+            out_dir = self.last_dirs["output"]
+            dbg_dir = self.last_dirs["debug"]
+        if wb is None:
+            return {"ok": True, "added": [], "updated": [], "curr_changed": False, "curr_dirty": False, "total": 0, "thumb_rev": 1, "unmatched_changed": False}
+        images = fg.collect_images(out_dir) if out_dir.is_dir() else []
+        return wb.sync_images(images, unmatched_file=dbg_dir / "_unmatched.txt")
 
     def _count_images_in_dir(self, root_dir: Path, exclude_dirs: List[Path]) -> Tuple[int, str]:
         resolved_root = root_dir.resolve()
@@ -1543,6 +1560,8 @@ class BatchManager:
             self._first_proc_t = 0.0
             self._vlm_concurrency = 1
             self._active_files = {}
+            self._priority_done.clear()
+            self._active_rel_keys.clear()
             self.current_file = ""
             self.matched_stats = {}
             self.logs = []
@@ -1669,6 +1688,17 @@ class BatchManager:
                             self._append_log(self._tr(f"[跳过模板] {p.name}: {e}", f"[Skip stamp] {p.name}: {e}"))
         return stamps, disabled_skipped_cnt
 
+    def _yield_for_priority(self, priority: bool) -> None:
+        if priority:
+            return
+        while True:
+            with self._priority_lock:
+                if self._priority_pending <= 0:
+                    return
+            if self.stop_event.is_set():
+                return
+            time.sleep(0.04)
+
     def _run_single_image(
         self,
         img: np.ndarray,
@@ -1690,6 +1720,7 @@ class BatchManager:
         stamps_lock: threading.Lock,
         verify_conc: int,
         progress_cb=None,
+        priority: bool = False,
     ) -> Tuple[Dict[str, object], Dict[str, object]]:
         """Process one image using the shared OpenCV + optional VLM pipeline."""
         mode = str(jc["mode"])
@@ -1781,6 +1812,7 @@ class BatchManager:
                     mask_px = int(np.count_nonzero(vlm_mask))
                     if progress_cb:
                         progress_cb(self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})..."))
+                    self._yield_for_priority(priority)
                     with lama_lock:
                         out_u8 = rwb.inpaint_region(img.copy(), vlm_mask, cleanup, self.lama_box, lama_device=lama_device)
                     flagged = False
@@ -1795,6 +1827,7 @@ class BatchManager:
                         bad_items = [(pb, res_boxes) for pb, is_clean, res_boxes in checks if not is_clean]
                         if bad_items:
                             rmask = rwb.build_vlm_retry_mask(out_u8, bad_items, pad=12, dilate_px=5)
+                            self._yield_for_priority(priority)
                             with lama_lock:
                                 out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, self.lama_box, lama_device=lama_device)
                             retry_cnt = len(bad_items)
@@ -1954,6 +1987,7 @@ class BatchManager:
         if mask_px > 0:
             if progress_cb:
                 progress_cb(self._tr(f"{rel_key} · 修补中 ({cleanup})...", f"{rel_key} · inpainting ({cleanup})..."))
+            self._yield_for_priority(priority)
             with lama_lock:
                 out_u8 = rwb.inpaint_region(out_u8, repair_mask, cleanup, self.lama_box, lama_device=lama_device)
 
@@ -1976,6 +2010,7 @@ class BatchManager:
                 for _, res_boxes in bad_items:
                     for rx1, ry1, rx2, ry2 in res_boxes:
                         cv2.rectangle(rmask, (max(0, rx1 - 12), max(0, ry1 - 12)), (min(W, rx2 + 12), min(H, ry2 + 12)), 255, -1)
+                self._yield_for_priority(priority)
                 with lama_lock:
                     out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, self.lama_box, lama_device=lama_device)
                 retry_cnt = len(bad_items)
@@ -2025,21 +2060,38 @@ class BatchManager:
         if not in_rel:
             raise ValueError("Missing input_rel")
         with self.lock:
-            if self.running or self.discover_running:
-                return {"ok": False, "error": self._tr("请等待当前任务结束后再单独重试", "Wait for the running job to finish first")}
+            if self.discover_running:
+                return {"ok": False, "error": self._tr("模板自动发现运行中，请稍候再试", "Template discovery is running; please wait")}
+            batch_running = bool(self.running)
         if not self._reprocess_lock.acquire(blocking=False):
             return {"ok": False, "error": self._tr("正在重新处理另一张图片，请稍候", "Another image is currently reprocessing")}
+        with self._priority_lock:
+            self._priority_pending += 1
         try:
             in_dir = self._resolve_dir(str(cfg.get("input_dir", "")), "input")
             st_dir = self._resolve_dir(str(cfg.get("stamps_dir", "")), "stamps")
             out_dir = self._resolve_dir(str(cfg.get("output_dir", "")), "output")
             dbg_dir = self._resolve_dir(str(cfg.get("debug_dir", "")), "debug")
-            with self.lock:
-                self.last_dirs = {"input": in_dir, "stamps": st_dir, "output": out_dir, "debug": dbg_dir}
+            if not batch_running:
+                with self.lock:
+                    self.last_dirs = {"input": in_dir, "stamps": st_dir, "output": out_dir, "debug": dbg_dir}
 
             src = (in_dir / in_rel).resolve()
             if not rwb.is_inside_dir(src, in_dir) or not src.is_file():
                 raise FileNotFoundError(f"Original image not found in input/: {in_rel}")
+
+            rel_path_chk = src.relative_to(in_dir)
+            rel_key_chk = str(rel_path_chk).replace("\\", "/")
+            if batch_running:
+                with self.lock:
+                    if rel_key_chk in self._active_rel_keys:
+                        return {
+                            "ok": False,
+                            "error": self._tr(
+                                "该图片正在被批处理写入中，请稍候 1–2 秒重试",
+                                "This image is currently being processed by the batch job; retry in a moment",
+                            ),
+                        }
 
             img = rwb.imread_unicode(src)
             if img is None:
@@ -2073,16 +2125,22 @@ class BatchManager:
             cleanup = str(jc["cleanup"])
             lama_device = str(jc["lama_device"])
             if cleanup == "lama":
-                resolved_dev = rwb.resolve_lama_device(lama_device)
-                cur_lama = self.lama_box[0]
-                if cur_lama is None or not rwb._same_torch_device(getattr(cur_lama, "device", ""), resolved_dev):
-                    try:
-                        rwb.ensure_lama_loaded(self.lama_box, lama_device)
-                    except Exception as e:
-                        self._append_log(self._tr(
-                            f"[提示] LaMa 不可用 ({e})，将自动回退 Telea。",
-                            f"[Info] LaMa unavailable ({e}); falling back to Telea.",
-                        ))
+                with self._lama_lock:
+                    resolved_dev = rwb.resolve_lama_device(lama_device)
+                    cur_lama = self.lama_box[0]
+                    if batch_running and cur_lama is not None:
+                        # Avoid unloading/switching GPU mid-batch while worker threads share the resident model.
+                        res_dev = str(getattr(cur_lama, "device", resolved_dev))
+                        if not rwb._same_torch_device(res_dev, resolved_dev):
+                            jc["lama_device"] = res_dev
+                    elif cur_lama is None or not rwb._same_torch_device(getattr(cur_lama, "device", ""), resolved_dev):
+                        try:
+                            rwb.ensure_lama_loaded(self.lama_box, lama_device)
+                        except Exception as e:
+                            self._append_log(self._tr(
+                                f"[提示] LaMa 不可用 ({e})，将自动回退 Telea。",
+                                f"[Info] LaMa unavailable ({e}); falling back to Telea.",
+                            ))
 
             rel_path = src.relative_to(in_dir)
             rel_key = str(rel_path).replace("\\", "/")
@@ -2112,10 +2170,11 @@ class BatchManager:
                 disabled_files=disabled_files,
                 font_info=font_info,
                 jc=jc,
-                lama_lock=threading.Lock(),
-                stamps_lock=threading.Lock(),
+                lama_lock=self._lama_lock,
+                stamps_lock=self._stamps_lock,
                 verify_conc=int(jc["vlm_concurrency"]),
                 progress_cb=None,
+                priority=True,
             )
 
             new_status = str(meta["status"])
@@ -2124,6 +2183,8 @@ class BatchManager:
                 self._thumb_cache.clear()
                 self.media_rev += 1
                 self.vlm_retry += int(meta.get("vlm_retry", 0))
+                if batch_running or self.running:
+                    self._priority_done.add(rel_key)
                 updated = False
                 for i, it in enumerate(self.results):
                     if it.get("input_rel") == rel_key:
@@ -2182,9 +2243,11 @@ class BatchManager:
             accepted_any = bool(meta.get("accepted_any", False))
             dt = float(meta.get("dt", 0.0))
             warn_zero = (new_status in ("ok", "review") and new_label != "VLM" and mask_px == 0 and not accepted_any)
+            tag_zh = "插队重跑" if batch_running else "重新去水印"
+            tag_en = "Priority reprocess" if batch_running else "Reprocess"
             self._append_log(self._tr(
-                f"[重新去水印] {rel_key} | {new_label} | {res_item['info']}",
-                f"[Reprocess] {rel_key} | {new_label} | {res_item['info']}",
+                f"[{tag_zh}] {rel_key} | {new_label} | {res_item['info']}",
+                f"[{tag_en}] {rel_key} | {new_label} | {res_item['info']}",
             ))
             return {
                 "ok": True,
@@ -2196,10 +2259,13 @@ class BatchManager:
                 "accepted_any": accepted_any,
                 "warn_zero_mask": warn_zero,
                 "elapsed": round(dt, 1),
+                "priority_jump": batch_running,
                 "stamps_updated": bool(meta.get("stamps_updated", False)),
                 "status": self.get_status(),
             }
         finally:
+            with self._priority_lock:
+                self._priority_pending = max(0, self._priority_pending - 1)
             self._reprocess_lock.release()
 
     def _run_worker(self, cfg: Dict[str, object], in_dir: Path, st_dir: Path, out_dir: Path, dbg_dir: Path) -> None:
@@ -2347,8 +2413,8 @@ class BatchManager:
                 + (f" | VLM={vlm_model} (verify={'ON' if vlm_verify else 'OFF'}, conc={vlm_concurrency})" if vlm_url else "")
             )
             resume_logged = False
-            lama_lock = threading.Lock()
-            stamps_lock = threading.Lock()
+            lama_lock = self._lama_lock
+            stamps_lock = self._stamps_lock
             use_pool = bool(vlm_url and vlm_concurrency > 1 and pending_count > 1)
             verify_conc = 1 if use_pool else vlm_concurrency
 
@@ -2412,6 +2478,14 @@ class BatchManager:
             def _process_task(task: Tuple[int, Path, Path, str, Path, str, Path, str]) -> None:
                 idx, img_path, out_path, out_rel, copy_path, copy_rel, dbg_path, dbg_rel = task
                 rel_key = str(img_path.relative_to(in_dir)).replace("\\", "/")
+                with self.lock:
+                    if rel_key in self._priority_done:
+                        self._append_log(self._tr(
+                            f"[{idx}/{len(images)}] [跳过] {rel_key}（已插队重新处理）",
+                            f"[{idx}/{len(images)}] [Skip] {rel_key} (already priority-reprocessed)",
+                        ))
+                        return
+                    self._active_rel_keys.add(rel_key)
                 _set_active(idx, rel_key)
                 try:
                     img = rwb.imread_unicode(img_path)
@@ -2501,6 +2575,8 @@ class BatchManager:
                             f"[{idx}/{len(images)}] [Done] {rel_key} | {lbl_str} | hits={n_h} (grid+{g_t}, edge+{e_t}){' [review]' if flagged else ''} ({dt:.1f}s)",
                         ))
                 finally:
+                    with self.lock:
+                        self._active_rel_keys.discard(rel_key)
                     _clear_active(idx)
 
             if use_pool:
@@ -2510,6 +2586,11 @@ class BatchManager:
                     stopped = False
                     while True:
                         while not stopped and len(in_flight) < vlm_concurrency:
+                            if self.stop_event.is_set():
+                                self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
+                                stopped = True
+                                break
+                            self._yield_for_priority(False)
                             if self.stop_event.is_set():
                                 self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
                                 stopped = True
@@ -2525,6 +2606,10 @@ class BatchManager:
                             f.result()
             else:
                 for task in pending_tasks:
+                    if self.stop_event.is_set():
+                        self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
+                        break
+                    self._yield_for_priority(False)
                     if self.stop_event.is_set():
                         self._append_log(self._tr("已按用户请求停止批处理。", "Batch stopped on user request."))
                         break
@@ -2555,6 +2640,8 @@ class BatchManager:
                 self.running = False
                 self._cur_img_t0 = 0.0
                 self._active_files = {}
+                self._active_rel_keys.clear()
+                self._priority_done.clear()
                 self.current_file = ""
                 self.finished_at = time.time()
 
@@ -4053,6 +4140,15 @@ function mediaUrl(kind, rel, thumb = false) {
   return `/api/media?kind=${encodeURIComponent(kind)}&rel=${encodeURIComponent(rel)}${thumb ? "&thumb=1" : ""}&v=${mediaRev}`;
 }
 
+let lastFixSyncAt = 0;
+function triggerFixSync(force = false) {
+  if (!fixLoaded) return;
+  const now = Date.now();
+  if (!force && now - lastFixSyncAt < 2500) return;
+  lastFixSyncAt = now;
+  try { $("fixFrame").contentWindow.postMessage({ type: "fix_sync" }, "*"); } catch {}
+}
+
 function switchMainTab(name, openRel = "") {
   name = name === "fix" ? "fix" : "batch";
   localStorage.setItem("wm_main_tab", name);
@@ -4076,7 +4172,12 @@ function switchMainTab(name, openRel = "") {
       }, { once: true });
     } else {
       fr.contentWindow.postMessage({ type: "fix_set_lang", lang }, "*");
-      if (openRel) fr.contentWindow.postMessage({ type: "fix_open_rel", rel: openRel }, "*");
+      if (openRel) {
+        triggerFixSync(true);
+        setTimeout(() => fr.contentWindow.postMessage({ type: "fix_open_rel", rel: openRel }, "*"), 120);
+      } else {
+        triggerFixSync(true);
+      }
     }
   }
 }
@@ -4717,6 +4818,9 @@ function applyStatus(s) {
     lastResCount = s.results.length;
     renderGallery();
   }
+  if (busy && $("fixView").classList.contains("show")) {
+    triggerFixSync(false);
+  }
 
   if (typeof s.stamps_updated_seq === "number" && s.stamps_updated_seq > lastStampsSeq) {
     lastStampsSeq = s.stamps_updated_seq;
@@ -5273,16 +5377,22 @@ async function runModalReprocess(forceVlm = false) {
   const mrp = $("mReprocess");
   const mfv = $("mForceVlm");
   const mr = $("mRestore");
-  const prevBusy = !!(lastStatus && (lastStatus.running || lastStatus.discover_running));
-  if (prevBusy) {
-    toast(lang === "en" ? "Wait for the running job to finish first" : "请等待当前任务结束后再单独重试", 3200);
+  const prevDiscover = !!(lastStatus && lastStatus.discover_running);
+  if (prevDiscover) {
+    toast(lang === "en" ? "Template discovery is running; please wait" : "模板自动发现运行中，请稍候再试", 3200);
     return;
   }
+  const prevBatchRunning = !!(lastStatus && lastStatus.running);
   const activeBtn = forceVlm ? mfv : mrp;
   if (mrp) mrp.disabled = true;
   if (mfv) mfv.disabled = true;
   if (mr) mr.disabled = true;
-  if (activeBtn) activeBtn.textContent = t("btn_reprocessing");
+  if (activeBtn) activeBtn.textContent = prevBatchRunning
+    ? (lang === "en" ? "Priority..." : "插队中...")
+    : t("btn_reprocessing");
+  if (prevBatchRunning) {
+    toast(lang === "en" ? `Priority-queued: ${item.name}` : `已插队重跑：${item.name}`, 2400);
+  }
   try {
     const extra = forceVlm
       ? { input_rel: item.input_rel, output_rel: item.output_rel || "", force_vlm: true, use_vlm: true }
@@ -5306,7 +5416,7 @@ async function runModalReprocess(forceVlm = false) {
       fetch("/api/stamps").then((res) => res.json()).then((d) => { if (d.ok && applyStampsPayload(d)) checkDirsStatus(true); }).catch(() => {});
     }
     renderGallery();
-    if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: "" }, "*");
+    triggerFixSync(true);
     if (r.warn_zero_mask) {
       toast(lang === "en"
         ? `Reprocessed ${item.name} · warning: mask 0px (nothing erased — check template or mask thresh)`
@@ -5314,9 +5424,11 @@ async function runModalReprocess(forceVlm = false) {
     } else {
       const lbl = r.item ? localizeBadge(r.item) : "";
       const tag = forceVlm ? "VLM " : "";
+      const pfxEn = r.priority_jump ? "Priority reprocessed" : "Reprocessed";
+      const pfxZh = r.priority_jump ? "已插队" : "已";
       toast(lang === "en"
-        ? `Reprocessed (${tag.trim() || "auto"}): ${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`
-        : `已${forceVlm ? "强制 VLM " : ""}重新去水印：${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`, 3200);
+        ? `${pfxEn} (${tag.trim() || "auto"}): ${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`
+        : `${pfxZh}${forceVlm ? "强制 VLM " : ""}重新去水印：${item.name}${lbl ? " · " + lbl : ""} (${r.elapsed}s)`, 3200);
     }
     if (filteredResults.length === 0) {
       closeModal();
@@ -5363,7 +5475,7 @@ $("mRestore").onclick = async () => {
       if (gi >= 0) allResults[gi] = r.item;
     }
     renderGallery();
-    if (fixLoaded) $("fixFrame").contentWindow.postMessage({ type: "fix_reload", rel: "" }, "*");
+    triggerFixSync(true);
     toast(lang === "en" ? `Restored original: ${item.name}` : `已恢复原图：${item.name}`);
     if (filteredResults.length === 0) {
       closeModal();
@@ -5669,6 +5781,9 @@ def make_handler(mgr: BatchManager):
                 return
             if parsed.path.startswith("/fix/"):
                 sub_path = parsed.path[4:]  # keep leading /
+                if sub_path == "/api/sync":
+                    self._send_json(HTTPStatus.OK, mgr.sync_fix_images())
+                    return
                 open_pref = (qs.get("open", [""])[0] or "").strip() or None
                 wb = mgr.ensure_fix_wb(reload=False, preferred_name=open_pref)
                 def _sb(code: int, data: bytes, ctype: str, extra_headers: Optional[Dict[str, str]] = None) -> None:

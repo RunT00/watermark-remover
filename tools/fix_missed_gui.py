@@ -696,13 +696,27 @@ class WorkbenchState:
         self._mask_cache: Dict[Tuple[int, float, float, int, bool], Tuple[bytes, int, int]] = {}
         self._stamp_thumb_cache: Dict[int, str] = {}
         self._thumb_cache: Dict[int, bytes] = {}
+        self._img_sigs: Dict[str, Tuple[float, int]] = {}
+        self._img_revs: Dict[int, int] = {}
         self.thumb_rev = 1
         self.last_backend = args.cleanup
         self.shutdown_event = threading.Event()
 
+        for i, p in enumerate(self.images):
+            self._img_revs[i] = 1
+            self._img_sigs[str(p.resolve())] = self._stat_sig(p)
+
         if self.images:
             init_idx = self._find_image_idx_locked(preferred_name) if preferred_name else 0
             self._load_image_locked(init_idx)
+
+    @staticmethod
+    def _stat_sig(p: Path) -> Tuple[float, int]:
+        try:
+            st = p.stat()
+            return (st.st_mtime, st.st_size)
+        except OSError:
+            return (0.0, 0)
 
     def _load_unmatched_locked(self) -> None:
         self.unmatched_set.clear()
@@ -748,6 +762,11 @@ class WorkbenchState:
             self._mask_cache.clear()
             self._stamp_thumb_cache.clear()
             self._thumb_cache.clear()
+            self._img_sigs.clear()
+            self._img_revs.clear()
+            for i, p in enumerate(self.images):
+                self._img_revs[i] = 1
+                self._img_sigs[str(p.resolve())] = self._stat_sig(p)
             self.thumb_rev += 1
             self.dirty_set.clear()
             if not self.images:
@@ -889,20 +908,83 @@ class WorkbenchState:
                 "stamps": self._stamps_info_locked(),
             }
 
+    def _image_info_item_locked(self, i: int, p: Path) -> Dict[str, object]:
+        rel = self._rel_name(p)
+        return {
+            "idx": i,
+            "name": rel,
+            "stem": p.stem,
+            "rev": self._img_revs.get(i, 1),
+            "unmatched": rel in self.unmatched_set or p.name in self.unmatched_set,
+            "uploaded": str(p.resolve()) in self.uploaded_paths,
+            "saved": i in self.saved_set,
+            "dirty": i in self.dirty_set,
+        }
+
     def _images_info_locked(self) -> List[Dict[str, object]]:
-        items: List[Dict[str, object]] = []
-        for i, p in enumerate(self.images):
-            rel = self._rel_name(p)
-            items.append({
-                "idx": i,
-                "name": rel,
-                "stem": p.stem,
-                "unmatched": rel in self.unmatched_set or p.name in self.unmatched_set,
-                "uploaded": str(p.resolve()) in self.uploaded_paths,
-                "saved": i in self.saved_set,
-                "dirty": i in self.dirty_set,
-            })
-        return items
+        return [self._image_info_item_locked(i, p) for i, p in enumerate(self.images)]
+
+    def sync_images(
+        self,
+        images: List[Path],
+        unmatched_file: Optional[Path] = None,
+    ) -> Dict[str, object]:
+        """
+        Lightweight incremental sync against output/:
+        - Appends newly created images without shifting existing indices or touching undo/dirty state.
+        - Detects externally modified images via (mtime, size) and invalidates ONLY those thumbnails.
+        - Never overwrites an active dirty canvas.
+        """
+        with self.lock:
+            old_unmatched = set(self.unmatched_set)
+            if unmatched_file is not None:
+                self.unmatched_file = unmatched_file
+                self._load_unmatched_locked()
+            unmatched_changed = (self.unmatched_set != old_unmatched)
+
+            path_to_idx: Dict[str, int] = {str(p.resolve()): i for i, p in enumerate(self.images)}
+            added: List[Dict[str, object]] = []
+            updated: List[Dict[str, object]] = []
+            curr_changed = False
+            curr_dirty = (self.img_idx in self.dirty_set) if self.images else False
+
+            for p in images:
+                rp = str(p.resolve())
+                sig = self._stat_sig(p)
+                if rp not in path_to_idx:
+                    new_idx = len(self.images)
+                    self.images.append(p)
+                    path_to_idx[rp] = new_idx
+                    self._img_sigs[rp] = sig
+                    self._img_revs[new_idx] = 1
+                    added.append(self._image_info_item_locked(new_idx, p))
+                else:
+                    idx = path_to_idx[rp]
+                    old_sig = self._img_sigs.get(rp)
+                    if old_sig is None or old_sig != sig:
+                        self._img_sigs[rp] = sig
+                        self._img_revs[idx] = self._img_revs.get(idx, 1) + 1
+                        self._thumb_cache.pop(idx, None)
+                        updated.append(self._image_info_item_locked(idx, p))
+                        if idx == self.img_idx:
+                            curr_changed = True
+                            if not curr_dirty:
+                                self._load_image_locked(idx)
+
+            return {
+                "ok": True,
+                "added": added,
+                "updated": updated,
+                "unmatched_changed": unmatched_changed,
+                "unmatched_count": sum(
+                    1 for p in self.images
+                    if (self._rel_name(p) in self.unmatched_set or p.name in self.unmatched_set)
+                ),
+                "curr_changed": curr_changed,
+                "curr_dirty": curr_dirty,
+                "total": len(self.images),
+                "thumb_rev": self.thumb_rev,
+            }
 
     def upload_image(self, filename: str, data_b64: str) -> Dict[str, object]:
         if not data_b64:
@@ -934,9 +1016,12 @@ class WorkbenchState:
                 pass
             return {"ok": False, "error": "Unable to decode uploaded image"}
         with self.lock:
-            self.uploaded_paths.add(str(out_p.resolve()))
+            rp = str(out_p.resolve())
+            self.uploaded_paths.add(rp)
             self.images.append(out_p)
             new_idx = len(self.images) - 1
+            self._img_sigs[rp] = self._stat_sig(out_p)
+            self._img_revs[new_idx] = 1
             self._thumb_cache.pop(new_idx, None)
             self._load_image_locked(new_idx)
             print(f"[Upload] {out_p.name} ({test_img.shape[1]}x{test_img.shape[0]})")
@@ -1280,6 +1365,8 @@ class WorkbenchState:
             if ok:
                 self.dirty_set.discard(self.img_idx)
                 self.saved_set.add(self.img_idx)
+                self._img_sigs[str(out_p.resolve())] = self._stat_sig(out_p)
+                self._img_revs[self.img_idx] = self._img_revs.get(self.img_idx, 1) + 1
                 self._thumb_cache.pop(self.img_idx, None)
                 print(f"  [Saved] {out_p}")
             else:
@@ -2295,33 +2382,103 @@ function syncListItem(curr) {
   renderImageList();
 }
 
+function itemMatchesFilter(it) {
+  const q = state.search.trim().toLowerCase();
+  if (state.filter === "dirty" && !it.dirty) return false;
+  if (state.filter === "unmatched" && !it.unmatched) return false;
+  if (q && !it.name.toLowerCase().includes(q)) return false;
+  return true;
+}
+
+function thumbUrlForItem(it) {
+  return apiUrl(`/api/thumb?idx=${it.idx}&v=${state.thumbRev}_${it.rev || 1}_${it.saved ? 2 : 1}`);
+}
+
+function renderTagsHtml(it) {
+  return `
+    ${it.uploaded ? `<span class="tag up">${ft("tag_up")}</span>` : ""}
+    ${it.saved ? `<span class="tag saved">${ft("tag_saved")}</span>` : ""}
+    ${it.dirty ? `<span class="tag dirty">${ft("tag_dirty")}</span>` : ""}
+    ${it.unmatched ? `<span class="tag um">${ft("tag_um")}</span>` : ""}`;
+}
+
+function createImageItemEl(it) {
+  const div = document.createElement("div");
+  div.dataset.imgIdx = String(it.idx);
+  div.className = "img-item" + (state.curr && state.curr.idx === it.idx ? " active" : "");
+  div.innerHTML = `
+    <img loading="lazy" src="${thumbUrlForItem(it)}" />
+    <div class="img-meta">
+      <div class="img-name" title="${it.name}">${it.idx + 1}. ${it.name}</div>
+      <div class="img-tags">${renderTagsHtml(it)}</div>
+    </div>`;
+  div.onclick = () => switchImage(it.idx);
+  return div;
+}
+
 function renderImageList() {
   const list = $("imgList");
-  const q = state.search.trim().toLowerCase();
   list.innerHTML = "";
   let unmatchedCount = 0;
   for (const it of state.images) if (it.unmatched) unmatchedCount++;
   $("tabUnmatched").textContent = unmatchedCount ? `${ft("f_um")}(${unmatchedCount})` : ft("f_um");
 
   for (const it of state.images) {
-    if (state.filter === "dirty" && !it.dirty) continue;
-    if (state.filter === "unmatched" && !it.unmatched) continue;
-    if (q && !it.name.toLowerCase().includes(q)) continue;
-    const div = document.createElement("div");
-    div.className = "img-item" + (state.curr && state.curr.idx === it.idx ? " active" : "");
-    div.innerHTML = `
-      <img loading="lazy" src="${apiUrl(`/api/thumb?idx=${it.idx}&v=${state.thumbRev}_${it.saved ? 2 : 1}`)}" />
-      <div class="img-meta">
-        <div class="img-name" title="${it.name}">${it.idx + 1}. ${it.name}</div>
-        <div class="img-tags">
-          ${it.uploaded ? `<span class="tag up">${ft("tag_up")}</span>` : ""}
-          ${it.saved ? `<span class="tag saved">${ft("tag_saved")}</span>` : ""}
-          ${it.dirty ? `<span class="tag dirty">${ft("tag_dirty")}</span>` : ""}
-          ${it.unmatched ? `<span class="tag um">${ft("tag_um")}</span>` : ""}
-        </div>
-      </div>`;
-    div.onclick = () => switchImage(it.idx);
-    list.appendChild(div);
+    if (!itemMatchesFilter(it)) continue;
+    list.appendChild(createImageItemEl(it));
+  }
+}
+
+let _syncInFlight = false;
+async function runIncrementalSync() {
+  if (!fixStateReady || _syncInFlight) return;
+  _syncInFlight = true;
+  try {
+    const res = await fetch(apiUrl("/api/sync"));
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok) return;
+    const list = $("imgList");
+    let countChanged = false;
+    if (Array.isArray(data.added) && data.added.length > 0) {
+      const frag = document.createDocumentFragment();
+      for (const it of data.added) {
+        if (it.idx >= state.images.length) state.images.push(it);
+        else state.images[it.idx] = it;
+        if (itemMatchesFilter(it)) frag.appendChild(createImageItemEl(it));
+        countChanged = true;
+      }
+      if (frag.childNodes.length > 0) list.appendChild(frag);
+    }
+    if (Array.isArray(data.updated) && data.updated.length > 0) {
+      for (const it of data.updated) {
+        state.images[it.idx] = it;
+        const el = list.querySelector(`.img-item[data-img-idx="${it.idx}"]`);
+        if (el) {
+          const imgEl = el.querySelector("img");
+          if (imgEl) imgEl.src = thumbUrlForItem(it);
+          const tagsEl = el.querySelector(".img-tags");
+          if (tagsEl) tagsEl.innerHTML = renderTagsHtml(it);
+        }
+      }
+    }
+    if (countChanged || data.unmatched_changed) {
+      let um = 0;
+      for (const it of state.images) if (it.unmatched) um++;
+      $("tabUnmatched").textContent = um ? `${ft("f_um")}(${um})` : ft("f_um");
+    }
+    if (data.curr_changed) {
+      if (!data.curr_dirty) {
+        await refreshCurrImages(true);
+      } else {
+        toast(fixLang === "en"
+          ? "Current image updated externally (kept your unsaved edits)"
+          : "当前图片已在外部更新（保留了你的未保存编辑）", 3200);
+      }
+    }
+  } catch {
+  } finally {
+    _syncInFlight = false;
   }
 }
 
@@ -3237,6 +3394,8 @@ window.addEventListener("message", async (e) => {
       if (!found) found = state.images.find((it) => it.stem === stem);
       if (found && state.curr && found.idx !== state.curr.idx) await switchImage(found.idx);
     }
+  } else if (msg.type === "fix_sync") {
+    await runIncrementalSync();
   } else if (msg.type === "fix_set_lang" && msg.lang) {
     applyFixLang(msg.lang);
   } else if (msg.type === "fix_open_rel" && msg.rel) {
@@ -3287,6 +3446,10 @@ def handle_fix_get(
                     if tidx != wb.img_idx:
                         wb._load_image_locked(tidx)
         send_json(HTTPStatus.OK, wb.get_init_payload())
+        return True
+    if path == "/api/sync":
+        imgs = collect_images(wb.base_input_dir) if (wb.base_input_dir and wb.base_input_dir.is_dir()) else []
+        send_json(HTTPStatus.OK, wb.sync_images(imgs, unmatched_file=wb.unmatched_file))
         return True
     if path == "/api/image/curr":
         data, ctype = wb.get_curr_image()
