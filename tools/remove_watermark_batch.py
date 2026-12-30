@@ -1899,7 +1899,10 @@ def build_vlm_stroke_mask(
 ) -> np.ndarray:
     """
     Extract a stroke-level inpainting mask inside a VLM box so LaMa does not blur object edges/textures into a gray rectangle.
-    - Uses signed high-pass + white top-hat for light text; falls back to black top-hat for dark translucent text if sparse;
+    - Combines fine signed high-pass with multi-scale (fine + size-adaptive) white top-hat for light text and icons
+      (prevents thick filled dots/hearts on high-resolution images from losing their interior); falls back to black
+      top-hat for dark translucent text if sparse.
+    - Applies gentle closing and fills small enclosed intensity-matched holes (e.g. hollow centers of thick hearts/dots).
     - Falls back to a tight rectangle only when virtually no strokes can be segmented (ultra-faint text).
     """
     H, W = img_bgr.shape[:2]
@@ -1914,18 +1917,35 @@ def build_vlm_stroke_mask(
     if ch < 8 or cw < 8:
         return full
 
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray_u8 = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    gray = gray_u8.astype(np.float32)
+    min_dim = min(ch, cw)
     blur = cv2.GaussianBlur(gray, (0, 0), 5.0)
     hp = gray - blur
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-    th = cv2.morphologyEx(gray.astype(np.uint8), cv2.MORPH_TOPHAT, k).astype(np.float32)
-    pos_sig = np.maximum(hp, th * 0.75)
+
+    k_fine = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    k_max = max(15, min(65, (min_dim // 2) | 1))
+    k_adapt = max(15, min(k_max, int(round(min_dim * 0.10)) | 1))
+
+    def _hat_adapt(op: int, ks: int) -> np.ndarray:
+        if ks <= 27:
+            kk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks))
+            return cv2.morphologyEx(gray_u8, op, kk).astype(np.float32)
+        ds = 2 if ks <= 45 else 3
+        sh, sw = max(4, ch // ds), max(4, cw // ds)
+        small = cv2.resize(gray_u8, (sw, sh), interpolation=cv2.INTER_AREA)
+        sk = max(5, (ks // ds) | 1)
+        kk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (sk, sk))
+        bg_op = cv2.MORPH_OPEN if op == cv2.MORPH_TOPHAT else cv2.MORPH_CLOSE
+        bg_s = cv2.morphologyEx(small, bg_op, kk)
+        bg = cv2.resize(bg_s, (cw, ch), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+        return np.maximum(gray - bg, 0.0) if op == cv2.MORPH_TOPHAT else np.maximum(bg - gray, 0.0)
 
     def _binarize(sig_pos: np.ndarray) -> np.ndarray:
         vals = sig_pos[sig_pos > 1.5]
         if vals.size < 40:
             return np.zeros((ch, cw), dtype=np.uint8)
-        thr = max(5.5, float(np.percentile(vals, 42.0)) * 0.80)
+        thr = float(np.clip(float(np.percentile(vals, 42.0)) * 0.80, 5.5, 22.0))
         m = (sig_pos >= thr).astype(np.uint8) * 255
         n_lbl, lbl, stats, _ = cv2.connectedComponentsWithStats(m, 8)
         clean = np.zeros_like(m)
@@ -1934,24 +1954,109 @@ def build_vlm_stroke_mask(
                 clean[lbl == i] = 255
         return clean
 
+    def _fill_small_holes(mask_u8: np.ndarray, is_light: bool) -> np.ndarray:
+        ck = max(3, min(7, int(round(min_dim * 0.01)) | 1))
+        ck_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck))
+        closed = cv2.morphologyEx(mask_u8, cv2.MORPH_CLOSE, ck_el)
+        if not np.any(closed > 0):
+            return closed
+        inv = cv2.bitwise_not(closed)
+        n_lbl, lbl, stats, _ = cv2.connectedComponentsWithStats(inv, 4)
+        max_hole = max(120, min(12000, int(0.06 * ch * cw)))
+        stroke_med = float(np.median(gray[closed > 0]))
+        for i in range(1, n_lbl):
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            if area > max_hole:
+                continue
+            bx = int(stats[i, cv2.CC_STAT_LEFT])
+            by = int(stats[i, cv2.CC_STAT_TOP])
+            bw = int(stats[i, cv2.CC_STAT_WIDTH])
+            bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+            if bx == 0 or by == 0 or bx + bw >= cw or by + bh >= ch:
+                continue
+            hm = (lbl == i)
+            vals = gray[hm]
+            hmed = float(np.median(vals))
+            hstd = float(np.std(vals))
+            if hstd <= 18.0 and (
+                (is_light and hmed >= stroke_med - 24.0) or ((not is_light) and hmed <= stroke_med + 24.0)
+            ):
+                closed[hm] = 255
+        return closed
+
+    th_fine = cv2.morphologyEx(gray_u8, cv2.MORPH_TOPHAT, k_fine).astype(np.float32)
+    th_adapt = _hat_adapt(cv2.MORPH_TOPHAT, k_adapt) if k_adapt > 15 else th_fine
+    th_comb = np.maximum(th_fine, th_adapt)
+    pos_sig = np.maximum(hp, th_comb * 0.75)
+
     clean = _binarize(pos_sig)
+    is_light = True
     ratio = float((clean > 0).mean())
-    if ratio < 0.06:
-        bh = cv2.morphologyEx(gray.astype(np.uint8), cv2.MORPH_BLACKHAT, k).astype(np.float32)
-        neg_sig = np.maximum(-hp, bh * 0.75)
+    th_on_clean = float(np.median(th_comb[clean > 0])) if np.any(clean > 0) else 0.0
+    if ratio < 0.06 or th_on_clean < 8.0:
+        bh_fine = cv2.morphologyEx(gray_u8, cv2.MORPH_BLACKHAT, k_fine).astype(np.float32)
+        bh_adapt = _hat_adapt(cv2.MORPH_BLACKHAT, k_adapt) if k_adapt > 15 else bh_fine
+        bh_comb = np.maximum(bh_fine, bh_adapt)
+        neg_sig = np.maximum(-hp, bh_comb * 0.75)
         dclean = _binarize(neg_sig)
-        if float((dclean > 0).mean()) > ratio:
+        d_ratio = float((dclean > 0).mean())
+        bh_on_dclean = float(np.median(bh_comb[dclean > 0])) if np.any(dclean > 0) else 0.0
+        if (
+            (ratio < 0.06 and d_ratio > ratio and bh_on_dclean >= 12.0 and bh_on_dclean > th_on_clean)
+            or (th_on_clean < 8.0 and bh_on_dclean >= 20.0 and d_ratio >= 0.03)
+        ):
             clean = dclean
-            ratio = float((clean > 0).mean())
+            ratio = d_ratio
+            is_light = False
 
     if ratio < 0.04:
         clean = np.full((ch, cw), 255, dtype=np.uint8)
-    elif dilate_px > 0:
-        dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_px * 2 + 1, dilate_px * 2 + 1))
-        clean = cv2.dilate(clean, dk, iterations=1)
+    else:
+        clean = _fill_small_holes(clean, is_light)
+        eff_dil = int(round(dilate_px * float(np.clip(min_dim / 260.0, 1.0, 1.8)))) if dilate_px > 0 else 0
+        if eff_dil > 0:
+            dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (eff_dil * 2 + 1, eff_dil * 2 + 1))
+            clean = cv2.dilate(clean, dk, iterations=1)
 
     full[y1:y2, x1:x2] = clean
     return full
+
+
+def build_vlm_retry_mask(
+    img_bgr: np.ndarray,
+    bad_items: Sequence[Tuple[Tuple[int, int, int, int], Sequence[Tuple[int, int, int, int]]]],
+    pad: int = 12,
+    dilate_px: int = 5,
+) -> np.ndarray:
+    """
+    Build the second-pass retry mask after VLM verification flags residual spots.
+    - When VLM localized specific residual box(es) (rb != parent box), fill a solid padded rectangle
+      so stubborn dots or filled icons cannot slip through stroke segmentation a second time.
+    - When VLM returned no sub-boxes and fell back to the full large parent box (> 120x120), use the
+      adaptive stroke mask with stronger dilation to avoid wiping large background areas.
+    """
+    H, W = img_bgr.shape[:2]
+    rmask = np.zeros((H, W), dtype=np.uint8)
+    eff_pad = max(6, int(pad))
+    for parent_box, res_boxes in bad_items:
+        p_norm = tuple(int(v) for v in parent_box)
+        for rb in res_boxes:
+            rx1, ry1, rx2, ry2 = int(rb[0]), int(rb[1]), int(rb[2]), int(rb[3])
+            is_full_fallback = p_norm == (rx1, ry1, rx2, ry2) and (rx2 - rx1) * (ry2 - ry1) > 120 * 120
+            if is_full_fallback:
+                rmask = cv2.bitwise_or(
+                    rmask,
+                    build_vlm_stroke_mask(img_bgr, (rx1, ry1, rx2, ry2), pad=eff_pad, dilate_px=dilate_px),
+                )
+            else:
+                cv2.rectangle(
+                    rmask,
+                    (max(0, rx1 - eff_pad), max(0, ry1 - eff_pad)),
+                    (min(W, rx2 + eff_pad), min(H, ry2 + eff_pad)),
+                    255,
+                    -1,
+                )
+    return rmask
 
 
 def _parse_vlm_overlay_items(
@@ -2547,10 +2652,7 @@ def main() -> int:
                         )
                         bad_items = [(pb, res_boxes) for pb, is_clean, res_boxes in checks if not is_clean]
                         if bad_items:
-                            rmask = np.zeros(gray.shape, dtype=np.uint8)
-                            for _, res_boxes in bad_items:
-                                for rb in res_boxes:
-                                    rmask = cv2.bitwise_or(rmask, build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
+                            rmask = build_vlm_retry_mask(out_u8, bad_items, pad=12, dilate_px=5)
                             with lama_lock:
                                 out_u8 = inpaint_region(out_u8, rmask, args.cleanup, lama_box, lama_device=args.lama_device)
                             with stats_lock:

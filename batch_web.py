@@ -1794,10 +1794,7 @@ class BatchManager:
                         )
                         bad_items = [(pb, res_boxes) for pb, is_clean, res_boxes in checks if not is_clean]
                         if bad_items:
-                            rmask = np.zeros(gray.shape, dtype=np.uint8)
-                            for _, res_boxes in bad_items:
-                                for rb in res_boxes:
-                                    rmask = cv2.bitwise_or(rmask, rwb.build_vlm_stroke_mask(out_u8, rb, pad=6, dilate_px=3))
+                            rmask = rwb.build_vlm_retry_mask(out_u8, bad_items, pad=12, dilate_px=5)
                             with lama_lock:
                                 out_u8 = rwb.inpaint_region(out_u8, rmask, cleanup, self.lama_box, lama_device=lama_device)
                             retry_cnt = len(bad_items)
