@@ -2982,7 +2982,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
     display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   }
-  .gal-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  .gal-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   .tab { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .1s var(--ease-snappy); display: inline-flex; align-items: center; gap: 5px; }
   .tab:hover { color: var(--text); border-color: var(--border-hi); }
   .tab:active { transform: scale(0.96); }
@@ -3354,6 +3354,11 @@ BATCH_HTML = r"""<!DOCTYPE html>
             <button class="tab" data-tab="review"><span data-i18n="tab_rv">Check</span> <span class="tab-cnt" id="cntRv">0</span></button>
             <button class="tab" data-tab="skipped"><span data-i18n="tab_skip">Skipped</span> <span class="tab-cnt" id="cntSkip">0</span></button>
             <div class="spacer"></div>
+            <select id="galSort" class="stamps-sort-sel" data-i18n-tip="gal_sort_tip">
+              <option value="order" data-i18n="gal_sort_order">Done order</option>
+              <option value="name_asc" data-i18n="gal_sort_name_asc">Name A→Z</option>
+              <option value="name_desc" data-i18n="gal_sort_name_desc">Name Z→A</option>
+            </select>
             <span style="font-size:11px; color:var(--muted)" data-i18n="gal_tip" data-i18n-tip="gal_tip_detail">Click card to compare</span>
           </div>
           <div class="gal-grid" id="galGrid"></div>
@@ -3539,6 +3544,7 @@ const I18N = {
     stat_done: "进度", stat_ok: "模板修复", stat_vlm: "AI 修复", stat_um: "未命中", stat_rv: "待检查", stat_time: "耗时",
     tab_all: "全部", tab_ok: "模板", tab_vlm: "AI", tab_um: "未命中", tab_rv: "待检查", tab_skip: "跳过",
     gal_tip: "点击卡片对比", gal_tip_detail: "点击任意卡片可分屏对比原图、成品和调试框",
+    gal_sort_tip: "结果列表排序方式", gal_sort_order: "完成顺序", gal_sort_name_asc: "名称 A→Z", gal_sort_name_desc: "名称 Z→A",
     gal_empty: "暂无结果，点右上角「开始」运行批处理",
     stamps_empty: "暂无模板，可点「+ 上传」或「AI 找模板」",
     btn_send_fix: "补刀 →", tip_send_fix: "在手动补刀页打开这张图继续精修",
@@ -3652,6 +3658,7 @@ const I18N = {
     stat_done: "Progress", stat_ok: "Template", stat_vlm: "AI", stat_um: "Unmatched", stat_rv: "Check", stat_time: "Time",
     tab_all: "All", tab_ok: "Template", tab_vlm: "AI", tab_um: "Unmatched", tab_rv: "Check", tab_skip: "Skipped",
     gal_tip: "Click card to compare", gal_tip_detail: "Click any card to compare before, after, and debug boxes",
+    gal_sort_tip: "Sort results", gal_sort_order: "Done order", gal_sort_name_asc: "Name A→Z", gal_sort_name_desc: "Name Z→A",
     gal_empty: "No results yet. Click Start to run a batch.",
     stamps_empty: "No templates yet. Click + Upload or AI Find.",
     btn_send_fix: "Fix →", tip_send_fix: "Open this image in the manual Fix tab",
@@ -3942,7 +3949,7 @@ const PERSIST_IDS = [
   "cfgMaskThr","cfgCloseK","cfgOverwrite","cfgCopyUM","cfgDebug","cfgMulti","cfgTexts",
   "cfgUseVlm","cfgForceVlm","cfgVlmVerify","cfgVlmSaveStamps","cfgVlmUrl","cfgVlmModel","cfgVlmConcurrency","cfgVlmPad",
   "cfgVlmThinkMode","cfgVlmThinkBudget","cfgVlmMaxTokens","cfgVlmTemp","cfgVlmMaxSide","cfgVlmTimeout","cfgVlmImgFmt","cfgVlmExtra",
-  "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter","stampsSort"
+  "discSample","discMinImgs","discUnmatched","discSaveCrops","discCenter","stampsSort","galSort"
 ];
 let _savePrefsTimer = null;
 const SIDEBAR_DEFAULT_W = 364, SIDEBAR_MIN_W = 280, SIDEBAR_MAX_W = 760;
@@ -4360,9 +4367,26 @@ function renderStamps(stamps) {
   }
 }
 
+function compareNaturalPath(a, b) {
+  const pa = String(a || "").replace(/\\/g, "/").split("/");
+  const pb = String(b || "").replace(/\\/g, "/").split("/");
+  const len = Math.min(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const d = pa[i].localeCompare(pb[i], undefined, { numeric: true, sensitivity: "base" });
+    if (d !== 0) return d;
+  }
+  return pa.length - pb.length;
+}
+
 function getFiltered() {
-  if (tab === "all") return allResults;
-  return allResults.filter((x) => x.status === tab);
+  const list = tab === "all" ? allResults.slice() : allResults.filter((x) => x.status === tab);
+  const mode = ($("galSort") && $("galSort").value) || "order";
+  if (mode === "name_asc") {
+    list.sort((a, b) => compareNaturalPath(a.name || a.input_rel, b.name || b.input_rel));
+  } else if (mode === "name_desc") {
+    list.sort((a, b) => compareNaturalPath(b.name || b.input_rel, a.name || a.input_rel));
+  }
+  return list;
 }
 
 function updateTabCounts() {
@@ -4869,6 +4893,7 @@ async function toggleAllStamps(disabled) {
 if ($("btnEnableAllStamps")) $("btnEnableAllStamps").onclick = () => toggleAllStamps(false);
 if ($("btnDisableAllStamps")) $("btnDisableAllStamps").onclick = () => toggleAllStamps(true);
 if ($("stampsSort")) $("stampsSort").addEventListener("change", () => renderStamps(lastStamps));
+if ($("galSort")) $("galSort").addEventListener("change", () => renderGallery());
 if ($("btnFilterDupStamps")) {
   $("btnFilterDupStamps").onclick = () => {
     dupFilterOnly = !dupFilterOnly;
