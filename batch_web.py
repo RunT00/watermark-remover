@@ -3125,7 +3125,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <button class="nav-tab active" data-main-tab="batch" data-i18n="nav_batch">Batch</button>
       <button class="nav-tab" data-main-tab="fix" data-i18n="nav_fix">Fix Tool</button>
     </div>
-    <span class="state-pill"><span class="dot" id="stateDot"></span><span id="runStateText">Idle</span></span>
+    <span class="state-pill"><span class="dot" id="stateDot"></span><span id="runStateText" data-i18n="state_idle">Idle</span></span>
     <span class="pill" id="dirBadge">in: 0 · out: 0</span>
     <div class="spacer"></div>
     <button class="btn sm lang-btn" id="btnLang" data-i18n-tip="tip_lang">中文</button>
@@ -3338,7 +3338,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <div class="progress-card">
         <div class="prog-head">
           <b id="progPct">0%</b>
-          <span class="prog-file" id="progFile">Ready</span>
+          <span class="prog-file" id="progFile" data-i18n="prog_wait">Ready</span>
         </div>
         <div class="bar-bg"><div class="bar-fill" id="progBar"></div></div>
         <div class="pills" id="tplPills"></div>
