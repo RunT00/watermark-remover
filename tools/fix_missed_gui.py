@@ -1624,7 +1624,7 @@ WEB_HTML = r"""<!DOCTYPE html>
   <aside class="sidebar-left">
     <div class="side-head">
       <div class="upload-row">
-        <label class="btn primary" style="cursor:pointer" data-i18n-title="tip_upload_img" title="Upload a single image to retouch (or drag &amp; drop onto canvas)"><span data-i18n="btn_upload_img">+ Upload Photo</span><input type="file" id="fixUpload" accept="image/*" hidden /></label>
+        <label class="btn primary" style="cursor:pointer" data-i18n-title="tip_upload_img" title="Upload a single image to retouch (or drag &amp; drop onto canvas)"><span data-i18n="btn_upload_img">+ Upload</span><input type="file" id="fixUpload" accept="image/*" hidden /></label>
       </div>
       <input class="search" id="searchInput" type="text" data-i18n-ph="search_ph" placeholder="Search files..." />
       <div class="filter-tabs" id="filterTabs">
@@ -1783,9 +1783,9 @@ const FIX_I18N = {
   zh: {
     t_stamp: "盖章", t_brush: "笔刷", t_eraser: "橡皮", t_rect: "矩形", t_pan: "抓手",
     tip_stamp: "左键盖章对齐修补 (1)", tip_brush: "自由圆笔刷涂抹 (2)", tip_eraser: "擦除队列待修蒙版 (3，自动开启队列模式)", tip_rect: "矩形框选修补 (4)", tip_pan: "抓手平移画布 (5 / 空格)",
-    undo: "撤销", redo: "重做", reset: "重置", cmp: "对比", fit: "适配",
+    reset: "重置", cmp: "对比", fit: "适配",
     tip_undo: "撤销 (Z)", tip_redo: "重做 (Y)", tip_reset: "恢复到刚打开时的样子 (R)", tip_cmp: "点一下分屏对比，按住 \\ 看原图", tip_fit: "缩放至刚好放下 (0)",
-    save: "保存", save_next: "保存并下一张", download: "下载", tip_download: "下载当前图片，不改动原目录", tip_save: "保存当前图 (S)", tip_save_next: "保存并跳到下一张 (Enter)", search_ph: "搜索...",
+    save_next: "保存并下一张", tip_download: "下载当前图片，不改动原目录", tip_save: "保存当前图 (S)", tip_save_next: "保存并跳到下一张 (Enter)", search_ph: "搜索...",
     btn_upload_img: "+ 上传图片", tip_upload_img: "上传单张图片进来修（也支持直接拖到画布上）", drop_hint: "松开上传",
     busy_upload: "正在上传...", msg_uploaded: "已上传", msg_upload_fail: "上传失败: ",
     f_all: "全部", f_dirty: "未保存", f_um: "未命中",
@@ -1798,8 +1798,8 @@ const FIX_I18N = {
     l_close: "自动补缝", tip_close: "填补水印笔画之间的细缝 (C)",
     l_snap: "自动吸附", tip_snap: "点击时自动微调到最贴合位置 (A)",
     sec_mode: "修补模式", l_queue: "攒着一起修", tip_queue: "先涂完多处再按空格一次性修补 (M)",
-    flush: "开始修补", clear_q: "清空", tip_clear_q: "清空待修蒙版（不删除文件）",
-    sec_nav: "浏览", prev: "上一张", next: "下一张", tip_prev: "上一张 (P)", tip_next: "下一张 (N)", z_out: "-", z_in: "+", shutdown: "停止服务",
+    flush: "开始修补", tip_clear_q: "清空待修蒙版（不删除文件）",
+    sec_nav: "浏览", tip_prev: "上一张 (P)", tip_next: "下一张 (N)", z_out: "-", z_in: "+", shutdown: "停止服务",
     sec_collapse: "折叠", sec_expand: "展开",
     st_file: "文件", st_dim: "尺寸", st_coord: "位置", st_zoom: "缩放",
     sec_hints: "快捷键",
@@ -1832,9 +1832,9 @@ const FIX_I18N = {
   en: {
     t_stamp: "Stamp", t_brush: "Brush", t_eraser: "Eraser", t_rect: "Rect", t_pan: "Pan",
     tip_stamp: "Left-click to stamp & repair (1)", tip_brush: "Freehand round brush (2)", tip_eraser: "Erase queued mask strokes (3, enables Queue mode)", tip_rect: "Rectangle box repair (4)", tip_pan: "Pan canvas (5 / Space)",
-    undo: "Undo", redo: "Redo", reset: "Reset", cmp: "Split", fit: "Fit",
+    reset: "Reset", cmp: "Split", fit: "Fit",
     tip_undo: "Undo (Z)", tip_redo: "Redo (Y)", tip_reset: "Reset to opened image (R)", tip_cmp: "Click for split compare, hold \\ to peek original", tip_fit: "Fit to window (0)",
-    save: "Save", save_next: "Save & Next", download: "Download", tip_download: "Download edited image without modifying folders", tip_save: "Save (S)", tip_save_next: "Save and open next (Enter)", search_ph: "Search...",
+    save_next: "Save & Next", tip_download: "Download edited image without modifying folders", tip_save: "Save (S)", tip_save_next: "Save and open next (Enter)", search_ph: "Search...",
     btn_upload_img: "+ Upload", tip_upload_img: "Upload a single image (or drop onto canvas)", drop_hint: "Drop to upload",
     busy_upload: "Uploading...", msg_uploaded: "Uploaded", msg_upload_fail: "Upload failed: ",
     f_all: "All", f_dirty: "Unsaved", f_um: "Miss",
@@ -1847,8 +1847,8 @@ const FIX_I18N = {
     l_close: "Fill gaps", tip_close: "Close thin gaps between strokes (C)",
     l_snap: "Auto-snap", tip_snap: "Snap stamp to best match on click (A)",
     sec_mode: "Mode", l_queue: "Batch mask", tip_queue: "Paint multiple spots, then press Space to apply (M)",
-    flush: "Apply", clear_q: "Clear", tip_clear_q: "Clear pending mask (does not delete files)",
-    sec_nav: "View", prev: "Prev", next: "Next", tip_prev: "Previous (P)", tip_next: "Next (N)", z_out: "-", z_in: "+", shutdown: "Stop Server",
+    flush: "Apply", tip_clear_q: "Clear pending mask (does not delete files)",
+    sec_nav: "View", tip_prev: "Previous (P)", tip_next: "Next (N)", z_out: "-", z_in: "+", shutdown: "Stop Server",
     sec_collapse: "Collapse", sec_expand: "Expand",
     st_file: "File", st_dim: "Size", st_coord: "Cursor", st_zoom: "Zoom",
     sec_hints: "Shortcuts",

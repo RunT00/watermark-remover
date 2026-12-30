@@ -3453,14 +3453,14 @@ BATCH_HTML = r"""<!DOCTYPE html>
             <span class="log-title" data-i18n="sec_log">Log</span>
             <button type="button" class="btn sm ghost btn-icon btn-sm" id="btnCopyLog" data-icon="copy" data-i18n-title="tip_copy_log" data-i18n-aria-label="tip_copy_log" title="Copy all log text" aria-label="Copy all log text"></button>
           </div>
-          <div class="log-body" id="logBox">Ready.</div>
+          <div class="log-body" id="logBox">Ready. Click Start to run a batch.</div>
         </div>
       </div>
     </main>
   </div>
 
   <div class="fix-view" id="fixView">
-    <iframe id="fixFrame" title="Manual Fix Workbench"></iframe>
+    <iframe id="fixFrame" data-i18n-title="fix_frame_title" title="Manual Fix Workbench"></iframe>
   </div>
 </div>
 
@@ -3554,9 +3554,10 @@ function hydrateIcons(root = document) {
 
 const I18N = {
   zh: {
-    nav_batch: "批量", nav_fix: "补刀",
+    nav_batch: "批量", nav_fix: "补刀", fix_frame_title: "手动补刀工作台",
     tip_lang: "切换中英文",
-    btn_refresh: "↻ 刷新", btn_refresh_tip: "重扫目录并同步到补刀页",
+    btn_refresh_tip: "重扫目录并同步到补刀页",
+    dir_badge_in: "输入", dir_badge_out: "输出",
     btn_stop: "■ 停止", btn_start: "▶ 开始",
     tip_run_start: "开始批量去水印", tip_run_stop: "处理完当前这张后安全停止",
     sec_dirs: "目录",
@@ -3565,9 +3566,9 @@ const I18N = {
     tip_dir_output: "处理后的成品保存位置（不存在会自动创建）",
     tip_dir_debug: "保存检测框和日志的位置（不存在会自动创建）",
     tip_dir_stamps: "放水印透明模板 PNG 的位置",
-    btn_browse: "选择", btn_browsing: "选择中...", btn_browse_tip: "打开文件夹选择框",
+    btn_browsing: "选择中...", btn_browse_tip: "打开文件夹选择框",
     dir_checking: "检测中...", dir_unset: "未设置", dir_missing_err: "不存在", dir_missing_auto: "待创建",
-    dir_not_dir: "不是目录", dir_read_err: "读取失败", dir_load_err: "加载失败",
+    dir_not_dir: "不是目录", dir_read_err: "读取失败",
     dir_tip_auto: "运行时会自动创建此文件夹", dir_tip_input_excl: "（已排除输出/调试/模板目录）",
     sec_stamps: "水印模板",
     btn_discover: "AI 找模板", btn_discover_tip: "用 AI 自动扫描图片并抠出透明水印模板",
@@ -3595,13 +3596,12 @@ const I18N = {
     lbl_close_k: "补缝强度", tip_close_k: "填补水印笔画间细缝，-1 表示自动判断",
     lbl_overwrite: "重跑已处理图",
     hint_resume: "默认会跳过输出目录里已有的图；开启后会全部重跑并覆盖（--overwrite）",
-    hint_overwrite: "已开启覆盖模式：输出目录里的同名图将被重新处理",
     lbl_copy_um: "未命中也复制", tip_copy_um: "没找到水印的图也原样复制到输出目录（--copy-unmatched）",
     lbl_debug_out: "保存调试图", tip_debug_out: "把检测框画到图上存进调试目录，方便排查（--debug）",
     lbl_multi: "多水印叠加", tip_multi: "一张图里同时有多种不同水印时开启（--multi-stamp）",
     lbl_texts: "文字兜底", tip_texts: "没有截图模板时，临时用系统字体渲染这些文字去匹配（逗号分隔）",
     ph_texts: "可选，多个用逗号隔开",
-    sec_vlm: "AI 检测 (VLM)", btn_model_opts: "模型参数",
+    sec_vlm: "AI 检测 (VLM)",
     btn_test_vlm: "测试", tip_test_vlm: "发一条测试请求，检查 AI 服务通不通",
     lbl_use_vlm: "用 AI 找文字", tip_use_vlm: "模板没命中时，调用视觉模型找后贴文字（避开衣服/海报等原有文字）",
     lbl_force_vlm: "只用 AI 检测", lbl_force_vlm_tip: "跳过模板匹配，直接全部走 AI（不改动现有模板开关）",
@@ -3624,7 +3624,7 @@ const I18N = {
     btn_format_json: "格式化", tip_format_json: "校验并美化 JSON 格式",
     tip_region_resize_y: "上下拖拽调整输入框区域高度（双击重置）",
     tip_ws_resize: "上下拖拽调整画廊与日志区域比例（双击重置）",
-    sec_log: "日志", btn_copy_log: "复制", tip_copy_log: "复制当前全部日志",
+    sec_log: "日志", tip_copy_log: "复制当前全部日志",
     stat_done: "进度", stat_ok: "模板修复", stat_vlm: "AI 修复", stat_um: "未命中", stat_rv: "待检查", stat_time: "耗时",
     tab_all: "全部", tab_ok: "模板", tab_vlm: "AI", tab_um: "未命中", tab_rv: "待检查", tab_skip: "跳过",
     gal_tip: "点击卡片对比", gal_tip_detail: "点击任意卡片可分屏对比原图、成品和调试框",
@@ -3666,11 +3666,14 @@ const I18N = {
     no_dbg: "这张图没有调试框图",
     mode_sparse_core: "稀疏", mode_convex_hull: "实心", mode_standard: "常规", mode_error: "损坏",
     lbl_badge_skip: "跳过", lbl_badge_um: "未命中", lbl_badge_restored: "已恢复",
+    err_refresh: "刷新失败", err_toggle: "切换失败", err_delete: "删除失败",
+    err_upload: "上传失败", err_dedup: "整理失败", err_start: "启动失败",
   },
   en: {
-    nav_batch: "Batch", nav_fix: "Fix",
+    nav_batch: "Batch", nav_fix: "Fix", fix_frame_title: "Manual Fix Workbench",
     tip_lang: "Switch language",
-    btn_refresh: "↻ Refresh", btn_refresh_tip: "Rescan folders and sync Fix tab",
+    btn_refresh_tip: "Rescan folders and sync Fix tab",
+    dir_badge_in: "in", dir_badge_out: "out",
     btn_stop: "■ Stop", btn_start: "▶ Start",
     tip_run_start: "Start batch watermark removal", tip_run_stop: "Stop safely after current image",
     sec_dirs: "Folders",
@@ -3679,9 +3682,9 @@ const I18N = {
     tip_dir_output: "Where cleaned images are saved (auto-created)",
     tip_dir_debug: "Where debug boxes and logs are saved (auto-created)",
     tip_dir_stamps: "Folder holding transparent PNG watermark templates",
-    btn_browse: "Pick", btn_browsing: "Picking...", btn_browse_tip: "Choose folder",
+    btn_browsing: "Picking...", btn_browse_tip: "Choose folder",
     dir_checking: "Checking...", dir_unset: "Not set", dir_missing_err: "Missing", dir_missing_auto: "Auto-create",
-    dir_not_dir: "Not a folder", dir_read_err: "Read error", dir_load_err: "All failed",
+    dir_not_dir: "Not a folder", dir_read_err: "Read error",
     dir_tip_auto: "Will be created automatically when you run", dir_tip_input_excl: " (excludes output/debug/stamps)",
     sec_stamps: "Templates",
     btn_discover: "AI Find", btn_discover_tip: "Scan images with AI and extract transparent templates",
@@ -3709,13 +3712,12 @@ const I18N = {
     lbl_close_k: "Gap fill", tip_close_k: "Close thin gaps in strokes (-1 = auto)",
     lbl_overwrite: "Re-run done files",
     hint_resume: "Existing output files are skipped by default. Turn on to reprocess & overwrite (--overwrite).",
-    hint_overwrite: "Overwrite ON: existing output files will be reprocessed.",
     lbl_copy_um: "Copy unmatched", tip_copy_um: "Copy images without hits to output as-is (--copy-unmatched)",
     lbl_debug_out: "Save debug images", tip_debug_out: "Save detection box previews to debug/ (--debug)",
     lbl_multi: "Multiple watermarks", tip_multi: "Match more than one watermark type per image (--multi-stamp)",
     lbl_texts: "Text fallback", tip_texts: "Optional font-rendered text to match when no image template exists (comma-separated)",
     ph_texts: "Optional, comma-separated",
-    sec_vlm: "AI Detection (VLM)", btn_model_opts: "Model Opts",
+    sec_vlm: "AI Detection (VLM)",
     btn_test_vlm: "Test", tip_test_vlm: "Ping the AI server to verify connectivity",
     lbl_use_vlm: "Detect overlay text", tip_use_vlm: "Ask a vision model to find pasted text while ignoring real-world text",
     lbl_force_vlm: "AI only (skip stamps)", lbl_force_vlm_tip: "Skip templates and send every image straight to AI (keeps template toggles intact)",
@@ -3738,7 +3740,7 @@ const I18N = {
     btn_format_json: "Format", tip_format_json: "Validate and pretty-print JSON",
     tip_region_resize_y: "Drag to resize this input region (double-click to reset)",
     tip_ws_resize: "Drag to resize Gallery vs Log height (double-click to reset)",
-    sec_log: "Log", btn_copy_log: "Copy", tip_copy_log: "Copy all log text",
+    sec_log: "Log", tip_copy_log: "Copy all log text",
     stat_done: "Progress", stat_ok: "Template", stat_vlm: "AI", stat_um: "Unmatched", stat_rv: "Check", stat_time: "Time",
     tab_all: "All", tab_ok: "Template", tab_vlm: "AI", tab_um: "Unmatched", tab_rv: "Check", tab_skip: "Skipped",
     gal_tip: "Click card to compare", gal_tip_detail: "Click any card to compare before, after, and debug boxes",
@@ -3780,6 +3782,8 @@ const I18N = {
     no_dbg: "No debug image available",
     mode_sparse_core: "Sparse", mode_convex_hull: "Solid", mode_standard: "Standard", mode_error: "Error",
     lbl_badge_skip: "Skip", lbl_badge_um: "Miss", lbl_badge_restored: "Restored",
+    err_refresh: "Refresh failed", err_toggle: "Toggle failed", err_delete: "Delete failed",
+    err_upload: "Upload failed", err_dedup: "Dedup failed", err_start: "Failed to start",
   },
 };
 
@@ -3788,6 +3792,7 @@ let tab = "all";
 let allResults = [];
 let filteredResults = [];
 let modalIdx = -1;
+let lastOutputCount = 0;
 let modalView = "compare";
 let splitPos = 0.5;
 let lastLogCount = 0;
@@ -3820,6 +3825,12 @@ function renderInCount() {
   const el = $("inCountLbl");
   if (el && lastInputCount !== null) {
     el.textContent = `${lastInputCount} ${t("pending_unit")}`;
+  }
+}
+function renderDirBadge() {
+  const el = $("dirBadge");
+  if (el) {
+    el.textContent = `${t("dir_badge_in")}: ${lastInputCount ?? 0} · ${t("dir_badge_out")}: ${lastOutputCount ?? 0}`;
   }
 }
 
@@ -4015,6 +4026,7 @@ function applyLang() {
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   updateAllCardCollapseBtns();
   renderInCount();
+  renderDirBadge();
   if (lastDirStats) renderDirStats(lastDirStats);
   if (lastStatus) applyStatus(lastStatus);
   else $("logBox").textContent = t("log_ready");
@@ -4187,12 +4199,13 @@ async function doRefresh(openRel = "", silent = false) {
   btn.disabled = true;
   try {
     const r = await apiPost("/api/refresh", getDirPayload());
-    if (!r.ok) { toast(r.error || "Refresh failed"); return; }
+    if (!r.ok) { toast(r.error || t("err_refresh")); return; }
     mediaRev = r.media_rev || (mediaRev + 1);
     lastInputCount = r.input_count;
+    lastOutputCount = r.output_count || 0;
     renderInCount();
     if (r.dir_stats) renderDirStats(r.dir_stats);
-    $("dirBadge").textContent = `in: ${r.input_count} · out: ${r.output_count}`;
+    renderDirBadge();
     applyStampsPayload(r);
     const prevModalItem = modalIdx >= 0 ? filteredResults[modalIdx] : null;
     if (r.status) {
@@ -4443,11 +4456,11 @@ function renderStamps(stamps) {
               : (lang === "en" ? `Enabled ${st.file}${suffix}` : `已启用 ${st.file}${suffix}`));
           } else {
             btn.disabled = false;
-            toast(r.error || "Toggle failed");
+            toast(r.error || t("err_toggle"));
           }
         } catch (err) {
           btn.disabled = false;
-          toast(err.message || "Toggle failed");
+          toast(err.message || t("err_toggle"));
         }
       });
     };
@@ -4458,7 +4471,7 @@ function renderStamps(stamps) {
       enqueueStampMutation(async () => {
         const r = await apiPost("/api/stamp/delete", { file: st.file });
         if (r.ok) { applyStampsPayload(r); checkDirsStatus(true); toast(lang === "en" ? `Deleted ${st.file}` : `已删除 ${st.file}`); }
-        else toast(r.error || "Delete failed");
+        else toast(r.error || t("err_delete"));
       });
     };
     g.appendChild(d);
@@ -4960,7 +4973,7 @@ $("stampUpload").onchange = async (e) => {
     enqueueStampMutation(async () => {
       const r = await apiPost("/api/stamp/upload", { file: f.name, data_b64: rd.result });
       if (r.ok) { applyStampsPayload(r); checkDirsStatus(true); toast(lang === "en" ? `Uploaded ${f.name}` : `已上传模板 ${f.name}`); }
-      else toast(r.error || "Upload failed");
+      else toast(r.error || t("err_upload"));
     });
   };
   rd.readAsDataURL(f);
@@ -4976,7 +4989,7 @@ async function toggleAllStamps(disabled) {
   return enqueueStampMutation(async () => {
     try {
       const r = await apiPost("/api/stamp/toggle_all", { disabled: !!disabled });
-      if (!r.ok) return toast(r.error || "Toggle failed");
+      if (!r.ok) return toast(r.error || t("err_toggle"));
       applyStampsPayload(r);
       checkDirsStatus(true);
       const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
@@ -5093,7 +5106,7 @@ async function runDupAction(action, groupIds = null) {
         group_ids: groupIds,
         keep_files: keepFiles,
       });
-      if (!r.ok) { toast(r.error || "Dedup failed"); return; }
+      if (!r.ok) { toast(r.error || t("err_dedup")); return; }
       applyStampsPayload(r);
       checkDirsStatus(true);
       const suffix = r.busy ? (lang === "en" ? " · next run" : " · 下次任务生效") : "";
@@ -5184,7 +5197,7 @@ function renderStampModal() {
             : (lang === "en" ? `Enabled ${st.file}` : `已启用 ${st.file}`));
         } else {
           tog.disabled = false;
-          toast(r.error || "Toggle failed");
+          toast(r.error || t("err_toggle"));
         }
       } catch (e) {
         tog.disabled = false;
@@ -5197,7 +5210,7 @@ function renderStampModal() {
     if (!confirm(msg)) return;
     enqueueStampMutation(async () => {
       const r = await apiPost("/api/stamp/delete", { file: st.file });
-      if (!r.ok) { toast(r.error || "Delete failed"); return; }
+      if (!r.ok) { toast(r.error || t("err_delete")); return; }
       const nextList = sortStampsList(r.stamps || []);
       const nextItem = nextList[Math.min(Math.max(0, idx), Math.max(0, nextList.length - 1))];
       stampModalFile = nextItem ? nextItem.file : "";
@@ -5259,7 +5272,7 @@ $("btnDiscoverStart").onclick = async () => {
   };
   lastLogCount = 0;
   const r = await apiPost("/api/stamp/discover", cfg);
-  if (!r.ok) return toast(r.error || "Failed to start");
+  if (!r.ok) return toast(r.error || t("err_start"));
   toast(lang === "en" ? "VLM auto-discovery started..." : "已启动 VLM 自动发现模板...");
   poll();
   if (!pollTimer) pollTimer = setInterval(poll, 700);
@@ -5334,7 +5347,7 @@ $("btnRunToggle").onclick = async () => {
   $("logBox").textContent = t("log_starting");
   $("progFile").textContent = t("prog_init");
   const r = await apiPost("/api/start", cfg);
-  if (!r.ok) return toast(r.error || "Failed to start");
+  if (!r.ok) return toast(r.error || t("err_start"));
   toast(lang === "en" ? "Batch started" : "批处理已启动");
   poll();
   pollTimer = setInterval(poll, 700);
@@ -5716,9 +5729,10 @@ window.addEventListener("message", (e) => {
   }
   mediaRev = d.media_rev || 1;
   lastInputCount = d.input_count;
+  lastOutputCount = d.output_count || 0;
   renderInCount();
   if (d.dir_stats) renderDirStats(d.dir_stats);
-  $("dirBadge").textContent = `in: ${d.input_count} · out: ${d.output_count || 0}`;
+  renderDirBadge();
   const dirsChanged = (
     $("dirInput").value !== d.dirs.input ||
     $("dirOutput").value !== d.dirs.output ||
