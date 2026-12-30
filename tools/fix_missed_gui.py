@@ -1360,6 +1360,13 @@ WEB_HTML = r"""<!DOCTYPE html>
   .btn.warn { background: #b45309; border-color: #d97706; color: #fff; }
   .btn.tool { background: transparent; border-color: transparent; padding: 4px 9px; }
   .btn.tool.active { background: var(--accent); color: #fff; }
+  .ui-icon { width: 15px; height: 15px; display: block; flex-shrink: 0; pointer-events: none; }
+  .btn-icon { width: 28px; height: 28px; padding: 0; flex-shrink: 0; justify-content: center; gap: 0; }
+  .btn-icon.btn-sm { width: 24px; height: 24px; }
+  .btn-icon.btn-sm .ui-icon { width: 14px; height: 14px; }
+  .btn-row .btn-icon { width: 100%; }
+  .queue-actions { display: flex; align-items: center; gap: 6px; }
+  .queue-actions #btnFlush { flex: 1; justify-content: center; min-width: 0; }
   .spacer { flex: 1; }
   .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
   .badge.save-copy { color: #fbbf24; border-color: #78350f; background: #451a03; }
@@ -1448,8 +1455,17 @@ WEB_HTML = r"""<!DOCTYPE html>
   .card-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; min-height: 20px; cursor: pointer; user-select: none; transition: color .15s var(--ease); }
   .card-title:hover { color: #cbd5e1; }
   .card-title-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .22s var(--ease); color: var(--muted); flex-shrink: 0; }
-  .card.collapsed .card-chev { transform: rotate(-90deg); }
+  .card-title-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .card-collapse-btn {
+    width: 22px; height: 22px; padding: 0; border-radius: 5px;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex-shrink: 0;
+    transition: background-color .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease);
+  }
+  .card-collapse-btn:hover { background: rgba(255,255,255,.06); color: var(--text); }
+  .card-collapse-btn .ui-icon { width: 14px; height: 14px; transition: transform .22s var(--ease); }
+  .card.collapsed .card-collapse-btn .ui-icon { transform: rotate(180deg); }
   .card-body-wrap { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .24s var(--ease), opacity .18s var(--ease); }
   .card.collapsed > .card-body-wrap { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
   .card-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; overflow: hidden; padding-top: 8px; transition: padding-top .24s var(--ease); }
@@ -1502,8 +1518,8 @@ WEB_HTML = r"""<!DOCTYPE html>
       <button class="btn tool" data-tool="pan" data-i18n-title="tip_pan" title="Pan canvas (5 / Space)"><span data-i18n="t_pan">Pan</span> <span class="kbd">5</span></button>
     </div>
     <div class="sep"></div>
-    <button class="btn" id="btnUndo" data-i18n-title="tip_undo" title="Undo (Z)"><span data-i18n="undo">Undo</span> <span class="kbd">Z</span></button>
-    <button class="btn" id="btnRedo" data-i18n-title="tip_redo" title="Redo (Y)"><span data-i18n="redo">Redo</span> <span class="kbd">Y</span></button>
+    <button type="button" class="btn btn-icon" id="btnUndo" data-icon="undo" data-i18n-title="tip_undo" data-i18n-aria-label="tip_undo" title="Undo (Z)" aria-label="Undo (Z)"></button>
+    <button type="button" class="btn btn-icon" id="btnRedo" data-icon="redo" data-i18n-title="tip_redo" data-i18n-aria-label="tip_redo" title="Redo (Y)" aria-label="Redo (Y)"></button>
     <button class="btn" id="btnReset" data-i18n-title="tip_reset" title="Reset to initial state (R)" data-i18n="reset">Reset</button>
     <div class="sep"></div>
     <button class="btn" id="btnCompare" data-i18n-title="tip_cmp" title="Toggle split compare, or hold \ to peek original"><span data-i18n="cmp">Split</span> <span class="kbd">\</span></button>
@@ -1513,8 +1529,8 @@ WEB_HTML = r"""<!DOCTYPE html>
     <span class="badge" id="backendBadge">lama</span>
     <span class="badge" id="saveModeBadge">Overwrite in place</span>
     <span class="badge dirty" id="dirtyBadge" style="display:none" data-i18n="tag_dirty">Dirty</span>
-    <button class="btn" id="btnDownload" data-i18n-title="tip_download" title="Download current repaired image" data-i18n="download">Download</button>
-    <button class="btn" id="btnSave" data-i18n-title="tip_save" title="Save current image (S)"><span data-i18n="save">Save</span> <span class="kbd">S</span></button>
+    <button type="button" class="btn btn-icon" id="btnDownload" data-icon="download" data-i18n-title="tip_download" data-i18n-aria-label="tip_download" title="Download current repaired image" aria-label="Download current repaired image"></button>
+    <button type="button" class="btn btn-icon" id="btnSave" data-icon="save" data-i18n-title="tip_save" data-i18n-aria-label="tip_save" title="Save current image (S)" aria-label="Save current image (S)"></button>
     <button class="btn ok" id="btnSaveNext" data-i18n-title="tip_save_next" title="Save and next image (Enter)"><span data-i18n="save_next">Save &amp; Next</span> <span class="kbd">Enter</span></button>
   </header>
 
@@ -1545,10 +1561,11 @@ WEB_HTML = r"""<!DOCTYPE html>
   <aside class="sidebar-right">
     <div class="card" data-card-id="fix_stamps">
       <div class="card-title">
-        <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_stamps">Templates</span></span>
-        <span style="display:flex;gap:4px;align-items:center">
+        <span class="card-title-main"><span data-i18n="sec_stamps">Templates</span></span>
+        <span class="card-title-actions">
           <button class="btn" id="btnCropStamp" style="padding:2px 7px;font-size:11px" data-i18n-title="tip_crop_stamp" title="Drag a box on the image to extract a new watermark into stamps/" data-i18n="crop_stamp">+ Grab</button>
           <span style="color:#6d7588;font-size:10px">[ / ]</span>
+          <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
         </span>
       </div>
       <div class="card-body-wrap"><div class="card-body">
@@ -1558,7 +1575,10 @@ WEB_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card" data-card-id="fix_params">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Adjust</span></span></div>
+      <div class="card-title">
+        <span class="card-title-main"><span data-i18n="sec_params">Adjust</span></span>
+        <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
+      </div>
       <div class="card-body-wrap"><div class="card-body">
         <div>
           <div class="row"><label data-i18n="l_scale" data-i18n-title="tip_scale">Scale</label><span class="val-edit"><input type="number" class="val-num" id="numScale" min="0.15" max="4.0" step="0.01" value="1.00" /><span class="val-unit">×</span></span></div>
@@ -1582,20 +1602,28 @@ WEB_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card" data-card-id="fix_mode">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_mode">Mode</span></span></div>
+      <div class="card-title">
+        <span class="card-title-main"><span data-i18n="sec_mode">Mode</span></span>
+        <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
+      </div>
       <div class="card-body-wrap"><div class="card-body">
         <label class="toggle-row" data-i18n-title="tip_queue"><span><span data-i18n="l_queue">Batch mask</span> <span class="kbd">M</span></span><input type="checkbox" id="chkQueue" /></label>
-        <button class="btn warn" id="btnFlush" style="display:none"><span data-i18n="flush">Apply</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
-        <button class="btn" id="btnClearQueue" style="display:none" data-i18n="clear_q">Clear</button>
+        <div class="queue-actions" id="queueActions" style="display:none">
+          <button class="btn warn" id="btnFlush"><span data-i18n="flush">Apply</span> (<span id="queuePx">0</span> px) <span class="kbd">Space</span></button>
+          <button type="button" class="btn btn-icon" id="btnClearQueue" data-icon="x" data-i18n-title="tip_clear_q" data-i18n-aria-label="tip_clear_q" title="Clear pending mask (does not delete files)" aria-label="Clear pending mask (does not delete files)"></button>
+        </div>
       </div></div>
     </div>
 
     <div class="card" data-card-id="fix_nav">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_nav">View</span></span></div>
+      <div class="card-title">
+        <span class="card-title-main"><span data-i18n="sec_nav">View</span></span>
+        <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
+      </div>
       <div class="card-body-wrap"><div class="card-body">
         <div class="btn-row">
-          <button class="btn" id="btnPrev">← <span data-i18n="prev">Prev</span> <span class="kbd">P</span></button>
-          <button class="btn" id="btnNext"><span data-i18n="next">Next</span> <span class="kbd">N</span> →</button>
+          <button type="button" class="btn btn-icon" id="btnPrev" data-icon="chevron-left" data-i18n-title="tip_prev" data-i18n-aria-label="tip_prev" title="Previous (P)" aria-label="Previous (P)"></button>
+          <button type="button" class="btn btn-icon" id="btnNext" data-icon="chevron-right" data-i18n-title="tip_next" data-i18n-aria-label="tip_next" title="Next (N)" aria-label="Next (N)"></button>
         </div>
         <div class="btn-row-3">
           <button class="btn" id="btnZoomOut" data-i18n="z_out">-</button>
@@ -1607,7 +1635,10 @@ WEB_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card" data-card-id="fix_hints">
-      <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_hints">Shortcuts</span></span></div>
+      <div class="card-title">
+        <span class="card-title-main"><span data-i18n="sec_hints">Shortcuts</span></span>
+        <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="false" title="Expand" aria-label="Expand"></button>
+      </div>
       <div class="card-body-wrap"><div class="card-body hints" id="hintsCard" data-i18n-html="hints_html">
         • Wheel: zoom (<span class="kbd">Alt</span>+wheel scale, <span class="kbd">Shift</span>+wheel brush)<br/>
         • Middle-drag / hold <span class="kbd">Space</span>: pan<br/>
@@ -1633,6 +1664,28 @@ WEB_HTML = r"""<!DOCTYPE html>
 const TOKEN = __TOKEN__;
 const API_BASE = __API_BASE__;
 const apiUrl = (p) => API_BASE + p;
+
+const ICON_ATTRS = 'class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+const ICONS = {
+  "chevron-up":    '<path d="m18 15-6-6-6 6"/>',
+  "chevron-left":  '<path d="m15 18-6-6 6-6"/>',
+  "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+  "undo":          '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+  "redo":          '<path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/>',
+  "save":          '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  "download":      '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  "x":             '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+};
+function iconSvg(name) {
+  const body = ICONS[name];
+  return body ? `<svg ${ICON_ATTRS}>${body}</svg>` : "";
+}
+function hydrateIcons(root = document) {
+  root.querySelectorAll("[data-icon]").forEach((el) => {
+    const svg = iconSvg(el.dataset.icon);
+    if (svg) el.innerHTML = svg;
+  });
+}
 if (API_BASE) {
   const _sb = document.getElementById("btnShutdown");
   if (_sb) _sb.style.display = "none";
@@ -1658,8 +1711,9 @@ const FIX_I18N = {
     l_close: "自动补缝", tip_close: "填补水印笔画之间的细缝 (C)",
     l_snap: "自动吸附", tip_snap: "点击时自动微调到最贴合位置 (A)",
     sec_mode: "修补模式", l_queue: "攒着一起修", tip_queue: "先涂完多处再按空格一次性修补 (M)",
-    flush: "开始修补", clear_q: "清空",
-    sec_nav: "浏览", prev: "上一张", next: "下一张", z_out: "-", z_in: "+", shutdown: "停止服务",
+    flush: "开始修补", clear_q: "清空", tip_clear_q: "清空待修蒙版（不删除文件）",
+    sec_nav: "浏览", prev: "上一张", next: "下一张", tip_prev: "上一张 (P)", tip_next: "下一张 (N)", z_out: "-", z_in: "+", shutdown: "停止服务",
+    sec_collapse: "折叠", sec_expand: "展开",
     st_file: "文件", st_dim: "尺寸", st_coord: "位置", st_zoom: "缩放",
     sec_hints: "快捷键",
     hints_html: `• 滚轮缩放（<span class="kbd">Alt</span> 调大小，<span class="kbd">Shift</span> 调画笔）<br/>• 中键 / 按住 <span class="kbd">Space</span> 平移<br/>• 盖章时<b>右键拖拽</b>可快速涂抹<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> 旋转（加 Shift 每次 5°）<br/>• 按住 <span class="kbd">\\</span> 预览原图`,
@@ -1706,8 +1760,9 @@ const FIX_I18N = {
     l_close: "Fill gaps", tip_close: "Close thin gaps between strokes (C)",
     l_snap: "Auto-snap", tip_snap: "Snap stamp to best match on click (A)",
     sec_mode: "Mode", l_queue: "Batch mask", tip_queue: "Paint multiple spots, then press Space to apply (M)",
-    flush: "Apply", clear_q: "Clear",
-    sec_nav: "View", prev: "Prev", next: "Next", z_out: "-", z_in: "+", shutdown: "Stop Server",
+    flush: "Apply", clear_q: "Clear", tip_clear_q: "Clear pending mask (does not delete files)",
+    sec_nav: "View", prev: "Prev", next: "Next", tip_prev: "Previous (P)", tip_next: "Next (N)", z_out: "-", z_in: "+", shutdown: "Stop Server",
+    sec_collapse: "Collapse", sec_expand: "Expand",
     st_file: "File", st_dim: "Size", st_coord: "Cursor", st_zoom: "Zoom",
     sec_hints: "Shortcuts",
     hints_html: `• Wheel: zoom (<span class="kbd">Alt</span> scale, <span class="kbd">Shift</span> brush)<br/>• Middle-drag / hold <span class="kbd">Space</span>: pan<br/>• Stamp mode <b>right-drag</b>: quick brush<br/>• <span class="kbd">Q</span>/<span class="kbd">E</span> rotate 1° (Shift: 5°)<br/>• Hold <span class="kbd">\\</span> to peek original`,
@@ -1748,13 +1803,28 @@ function updateSaveModeBadge() {
   else if (state.saveMode === "override") { sb.textContent = ft("save_override"); sb.classList.add("save-copy"); }
   else { sb.textContent = ft("save_inplace"); }
 }
+function updateCardCollapseBtn(card) {
+  const btn = card && card.querySelector(":scope > .card-title .card-collapse-btn");
+  if (!btn) return;
+  const expanded = !card.classList.contains("collapsed");
+  const lbl = ft(expanded ? "sec_collapse" : "sec_expand");
+  btn.setAttribute("aria-expanded", String(expanded));
+  btn.setAttribute("aria-label", lbl);
+  btn.title = lbl;
+  btn.removeAttribute("data-tip");
+}
+function updateAllCardCollapseBtns() {
+  document.querySelectorAll(".sidebar-right .card[data-card-id]").forEach(updateCardCollapseBtn);
+}
 function applyFixLang(nextLang) {
   fixLang = nextLang === "zh" ? "zh" : "en";
   document.documentElement.lang = fixLang === "en" ? "en" : "zh-CN";
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = ft(el.dataset.i18n); });
-  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = ft(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = ft(el.dataset.i18nTitle); el.removeAttribute("data-tip"); });
+  document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => { el.setAttribute("aria-label", ft(el.dataset.i18nAriaLabel)); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = ft(el.dataset.i18nPh); });
   document.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = ft(el.dataset.i18nHtml); });
+  updateAllCardCollapseBtns();
   const lb = document.getElementById("btnFixLang");
   if (lb) lb.textContent = fixLang === "en" ? "中文" : "EN";
   const vpEl = document.getElementById("viewport");
@@ -2064,8 +2134,8 @@ function scheduleUpdateQueueUI() {
 }
 function updateQueueUI(precomputedPx = null) {
   const show = state.queueMode || state.hasMask;
-  $("btnFlush").style.display = show ? "" : "none";
-  $("btnClearQueue").style.display = show ? "" : "none";
+  const qa = $("queueActions");
+  if (qa) qa.style.display = show ? "flex" : "none";
   const px = precomputedPx !== null ? precomputedPx : (state.hasMask ? countMaskPixels() : 0);
   $("queuePx").textContent = px > 0 ? px.toLocaleString() : "0";
 }
@@ -2933,11 +3003,11 @@ bindSliderPair("rngBrush", "numBrush", 3, 80, true, (v) => { state.brushRadius =
     const title = card.querySelector(":scope > .card-title");
     if (!title) return;
     if (saved[id]) card.classList.add("collapsed");
-    title.setAttribute("aria-expanded", String(!card.classList.contains("collapsed")));
+    updateCardCollapseBtn(card);
     title.addEventListener("click", (e) => {
-      if (e.target.closest("button, label, input, select, a")) return;
+      if (e.target.closest("button:not(.card-collapse-btn), label, input, select, a")) return;
       const col = card.classList.toggle("collapsed");
-      title.setAttribute("aria-expanded", String(!col));
+      updateCardCollapseBtn(card);
       if (col) saved[id] = 1;
       else delete saved[id];
       localStorage.setItem(KEY, JSON.stringify(saved));
@@ -3179,6 +3249,7 @@ window.addEventListener("message", async (e) => {
   }
 });
 
+hydrateIcons();
 applyFixLang(fixLang);
 bootInit(false);
 </script>

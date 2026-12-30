@@ -2682,6 +2682,10 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .btn.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
   .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
   .btn.ghost:hover:not(:disabled) { color: var(--text); background: var(--card); }
+  .ui-icon { width: 15px; height: 15px; display: block; flex-shrink: 0; pointer-events: none; }
+  .btn-icon { width: 30px; height: 30px; padding: 0; flex-shrink: 0; justify-content: center; gap: 0; }
+  .btn-icon.btn-sm { width: 26px; height: 26px; }
+  .btn-icon.btn-sm .ui-icon { width: 14px; height: 14px; }
   .lang-btn { min-width: 54px; font-weight: 600; letter-spacing: .3px; }
 
   /* Sidebar */
@@ -2705,8 +2709,17 @@ BATCH_HTML = r"""<!DOCTYPE html>
   }
   .card-title:hover { color: #cbd5e1; }
   .card-title-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-  .card-chev { display: inline-block; width: 10px; font-size: 10px; line-height: 1; transition: transform .22s var(--ease); color: var(--muted); flex-shrink: 0; }
-  .card.collapsed .card-chev { transform: rotate(-90deg); }
+  .card-title-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .card-collapse-btn {
+    width: 22px; height: 22px; padding: 0; border-radius: 5px;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex-shrink: 0;
+    transition: background-color .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease);
+  }
+  .card-collapse-btn:hover { background: rgba(255,255,255,.06); color: var(--text); }
+  .card-collapse-btn .ui-icon { width: 14px; height: 14px; transition: transform .22s var(--ease); }
+  .card.collapsed .card-collapse-btn .ui-icon { transform: rotate(180deg); }
   .card-body-wrap {
     display: grid; grid-template-rows: 1fr; opacity: 1;
     transition: grid-template-rows .24s var(--ease), opacity .18s var(--ease);
@@ -2752,7 +2765,8 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .region-resizer-y:hover, .region-resizer-y.dragging { background: rgba(79, 124, 255, .08); }
   .dir-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .dir-row input[type=text] { flex: 1; min-width: 0; }
-  .dir-browse-btn { flex-shrink: 0; height: 29px; padding: 0 10px; font-size: 11.5px; }
+  .dir-browse-btn { flex-shrink: 0; width: 29px; height: 29px; padding: 0; }
+  .dir-browse-btn.is-busy { opacity: .65; animation: pulse 1s ease-in-out infinite; }
   .dir-status {
     display: inline-flex; align-items: center; gap: 5px;
     font-size: 10.5px; font-weight: 500; line-height: 1.3;
@@ -2899,9 +2913,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
   }
   .st-del {
     position: absolute; top: 4px; right: 4px; z-index: 2; background: rgba(0,0,0,.78); color: #f87171;
-    border: 1px solid #5c1f1f; border-radius: 5px; width: 19px; height: 19px; font-size: 12px;
-    line-height: 1; cursor: pointer; display: none; align-items: center; justify-content: center;
+    border: 1px solid #5c1f1f; border-radius: 5px; width: 21px; height: 21px; padding: 0;
+    cursor: pointer; display: none; align-items: center; justify-content: center;
+    transition: background-color .12s var(--ease), border-color .12s var(--ease), color .12s var(--ease);
   }
+  .st-del:hover { background: rgba(185, 28, 28, .48); border-color: #ef4444; color: #fecaca; }
+  .st-del .ui-icon { width: 12px; height: 12px; }
   .st-item:hover .st-del { display: flex; }
   .empty-mini { grid-column: 1 / -1; text-align: center; font-size: 11.5px; color: var(--muted); padding: 12px 6px; border: 1px dashed var(--border); border-radius: 7px; }
 
@@ -3063,6 +3080,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .m-nav-btn:hover:not(:disabled) { background: rgba(79, 124, 255, .85); border-color: transparent; transform: translateY(-50%) scale(1.06); }
   .m-nav-btn:active:not(:disabled) { transform: translateY(-50%) scale(0.96); }
   .m-nav-btn:disabled { opacity: .2; cursor: default; }
+  .m-nav-btn .ui-icon { width: 22px; height: 22px; }
   .m-nav-btn.prev { left: 18px; }
   .m-nav-btn.next { right: 18px; }
 
@@ -3111,41 +3129,44 @@ BATCH_HTML = r"""<!DOCTYPE html>
     <span class="pill" id="dirBadge">in: 0 · out: 0</span>
     <div class="spacer"></div>
     <button class="btn sm lang-btn" id="btnLang" data-i18n-tip="tip_lang">中文</button>
-    <button class="btn sm" id="btnRefresh" data-i18n="btn_refresh" data-i18n-tip="btn_refresh_tip">↻ Refresh</button>
+    <button type="button" class="btn sm btn-icon btn-sm" id="btnRefresh" data-icon="refresh" data-i18n-title="btn_refresh_tip" data-i18n-aria-label="btn_refresh_tip" title="Rescan folders and sync Fix tab" aria-label="Rescan folders and sync Fix tab"></button>
     <button class="btn primary run-toggle batch-only" id="btnRunToggle" data-i18n="btn_start" data-i18n-tip="tip_run_start">▶ Start</button>
   </header>
 
   <div class="batch-view" id="batchView">
     <aside class="sidebar">
       <div class="card" data-card-id="batch_dirs">
-        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_dirs">Folders</span></span></div>
+        <div class="card-title">
+          <span class="card-title-main"><span data-i18n="sec_dirs">Folders</span></span>
+          <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
+        </div>
         <div class="card-body-wrap"><div class="card-body">
         <div class="field">
           <label data-i18n-tip="tip_dir_input"><span data-i18n="lbl_input">Input</span><span class="dir-status empty" id="dirStatusInput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirInput" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="input" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
+            <button type="button" class="btn sm btn-icon dir-browse-btn" data-pick-key="input" data-icon="folder" data-i18n-title="btn_browse_tip" data-i18n-aria-label="btn_browse_tip" title="Choose folder" aria-label="Choose folder"></button>
           </div>
         </div>
         <div class="field">
           <label data-i18n-tip="tip_dir_output"><span data-i18n="lbl_output">Output</span><span class="dir-status empty" id="dirStatusOutput"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirOutput" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="output" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
+            <button type="button" class="btn sm btn-icon dir-browse-btn" data-pick-key="output" data-icon="folder" data-i18n-title="btn_browse_tip" data-i18n-aria-label="btn_browse_tip" title="Choose folder" aria-label="Choose folder"></button>
           </div>
         </div>
         <div class="field">
           <label data-i18n-tip="tip_dir_debug"><span data-i18n="lbl_debug">Debug</span><span class="dir-status empty" id="dirStatusDebug"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirDebug" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="debug" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
+            <button type="button" class="btn sm btn-icon dir-browse-btn" data-pick-key="debug" data-icon="folder" data-i18n-title="btn_browse_tip" data-i18n-aria-label="btn_browse_tip" title="Choose folder" aria-label="Choose folder"></button>
           </div>
         </div>
         <div class="field">
           <label data-i18n-tip="tip_dir_stamps"><span data-i18n="lbl_stamps">Templates</span><span class="dir-status empty" id="dirStatusStamps"><span class="dir-status-dot"></span><span class="dir-status-txt">-</span></span></label>
           <div class="dir-row">
             <input type="text" id="dirStamps" />
-            <button type="button" class="btn sm dir-browse-btn" data-pick-key="stamps" data-i18n="btn_browse" data-i18n-tip="btn_browse_tip">Browse</button>
+            <button type="button" class="btn sm btn-icon dir-browse-btn" data-pick-key="stamps" data-icon="folder" data-i18n-title="btn_browse_tip" data-i18n-aria-label="btn_browse_tip" title="Choose folder" aria-label="Choose folder"></button>
           </div>
         </div>
         </div></div>
@@ -3153,10 +3174,11 @@ BATCH_HTML = r"""<!DOCTYPE html>
 
       <div class="card" data-card-id="batch_stamps">
         <div class="card-title">
-          <span class="card-title-main"><span class="card-chev">▾</span><span><span data-i18n="sec_stamps">Templates</span> (<span id="stCount">0</span>)</span></span>
-          <span style="display:flex;gap:5px">
+          <span class="card-title-main"><span><span data-i18n="sec_stamps">Templates</span> (<span id="stCount">0</span>)</span></span>
+          <span class="card-title-actions">
             <button class="btn sm" id="btnToggleDiscover" data-i18n="btn_discover" data-i18n-tip="btn_discover_tip">AI Find</button>
             <label class="btn sm" style="cursor:pointer" data-i18n-tip="tip_upload_stamp"><span data-i18n="btn_upload">+ Upload</span><input type="file" id="stampUpload" accept="image/*" hidden /></label>
+            <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
           </span>
         </div>
         <div class="card-body-wrap"><div class="card-body">
@@ -3200,7 +3222,10 @@ BATCH_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card" data-card-id="batch_params">
-        <div class="card-title"><span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_params">Repair Settings</span></span></div>
+        <div class="card-title">
+          <span class="card-title-main"><span data-i18n="sec_params">Repair Settings</span></span>
+          <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
+        </div>
         <div class="card-body-wrap"><div class="card-body">
         <div class="grid2">
           <div class="field"><label data-i18n="lbl_mode" data-i18n-tip="tip_mode">Mode</label><select id="cfgMode"><option value="inpaint" data-i18n="opt_mode_inpaint">Inpaint</option><option value="auto" data-i18n="opt_mode_auto">Unblend</option></select></div>
@@ -3241,9 +3266,10 @@ BATCH_HTML = r"""<!DOCTYPE html>
 
       <div class="card" data-card-id="batch_vlm">
         <div class="card-title">
-          <span class="card-title-main"><span class="card-chev">▾</span><span data-i18n="sec_vlm">AI Detection (VLM)</span></span>
-          <span style="display:flex;gap:4px">
+          <span class="card-title-main"><span data-i18n="sec_vlm">AI Detection (VLM)</span></span>
+          <span class="card-title-actions">
             <button class="btn sm" id="btnTestVlm" data-i18n="btn_test_vlm" data-i18n-tip="tip_test_vlm">Test</button>
+            <button type="button" class="card-collapse-btn" data-icon="chevron-up" aria-expanded="true" title="Collapse" aria-label="Collapse"></button>
           </span>
         </div>
         <div class="card-body-wrap"><div class="card-body">
@@ -3336,7 +3362,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
         <div class="log-card">
           <div class="log-head">
             <span class="log-title" data-i18n="sec_log">Log</span>
-            <button type="button" class="btn sm ghost region-btn" id="btnCopyLog" data-i18n="btn_copy_log" data-i18n-tip="tip_copy_log">Copy</button>
+            <button type="button" class="btn sm ghost btn-icon btn-sm" id="btnCopyLog" data-icon="copy" data-i18n-title="tip_copy_log" data-i18n-aria-label="tip_copy_log" title="Copy all log text" aria-label="Copy all log text"></button>
           </div>
           <div class="log-body" id="logBox">Ready.</div>
         </div>
@@ -3365,12 +3391,12 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <button class="seg-btn" data-view="input" data-i18n="view_in">Before</button>
       <button class="seg-btn" data-view="debug" data-i18n="view_dbg">Debug</button>
     </div>
-    <button type="button" class="btn sm" id="mClose" data-i18n="btn_close">Close</button>
+    <button type="button" class="btn sm ghost btn-icon btn-sm" id="mClose" data-icon="x" data-i18n-title="btn_close" data-i18n-aria-label="btn_close" title="Close" aria-label="Close"></button>
   </div>
   <div class="modal-body" id="mBodyWrap" style="padding:0">
-    <button class="m-nav-btn prev" id="mPrev" data-i18n-tip="btn_prev_tip">‹</button>
+    <button type="button" class="m-nav-btn prev" id="mPrev" data-icon="chevron-left" data-i18n-title="btn_prev_tip" data-i18n-aria-label="btn_prev_tip" title="Prev (←)" aria-label="Prev (←)"></button>
     <div id="mBody" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:16px;position:relative;overflow:hidden"></div>
-    <button class="m-nav-btn next" id="mNext" data-i18n-tip="btn_next_tip">›</button>
+    <button type="button" class="m-nav-btn next" id="mNext" data-icon="chevron-right" data-i18n-title="btn_next_tip" data-i18n-aria-label="btn_next_tip" title="Next (→)" aria-label="Next (→)"></button>
   </div>
 </div>
 <div class="modal" id="dupModal">
@@ -3381,7 +3407,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <div class="spacer"></div>
       <button type="button" class="btn sm" id="btnDupDisableAll" data-i18n="btn_dup_disable_all">Disable Extras</button>
       <button type="button" class="btn sm danger" id="btnDupDeleteAll" data-i18n="btn_dup_delete_all">Delete Extras</button>
-      <button type="button" class="btn sm" id="btnDupClose" data-i18n="btn_close">Close</button>
+      <button type="button" class="btn sm ghost btn-icon btn-sm" id="btnDupClose" data-icon="x" data-i18n-title="btn_close" data-i18n-aria-label="btn_close" title="Close" aria-label="Close"></button>
     </div>
     <div class="dup-modal-body" id="dupModalBody"></div>
   </div>
@@ -3399,13 +3425,13 @@ BATCH_HTML = r"""<!DOCTYPE html>
       <button type="button" class="seg-btn" data-stbg="light" data-i18n="st_bg_light">Light</button>
     </div>
     <button type="button" class="btn sm" id="smToggle">-</button>
-    <button type="button" class="btn sm danger" id="smDelete" data-i18n="btn_del_stamp">Delete</button>
-    <button type="button" class="btn sm" id="smClose" data-i18n="btn_close">Close</button>
+    <button type="button" class="btn sm danger btn-icon btn-sm" id="smDelete" data-icon="trash" data-i18n-title="btn_del_stamp" data-i18n-aria-label="btn_del_stamp" title="Delete" aria-label="Delete"></button>
+    <button type="button" class="btn sm ghost btn-icon btn-sm" id="smClose" data-icon="x" data-i18n-title="btn_close" data-i18n-aria-label="btn_close" title="Close" aria-label="Close"></button>
   </div>
   <div class="modal-body" id="smBody">
-    <button type="button" class="m-nav-btn prev" id="smPrev" data-i18n-tip="btn_prev_tip">‹</button>
+    <button type="button" class="m-nav-btn prev" id="smPrev" data-icon="chevron-left" data-i18n-title="btn_prev_tip" data-i18n-aria-label="btn_prev_tip" title="Prev (←)" aria-label="Prev (←)"></button>
     <div class="st-prev-stage bg-checker" id="smStage"><img id="smImg" alt="" /></div>
-    <button type="button" class="m-nav-btn next" id="smNext" data-i18n-tip="btn_next_tip">›</button>
+    <button type="button" class="m-nav-btn next" id="smNext" data-icon="chevron-right" data-i18n-title="btn_next_tip" data-i18n-aria-label="btn_next_tip" title="Next (→)" aria-label="Next (→)"></button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -3414,6 +3440,28 @@ BATCH_HTML = r"""<!DOCTYPE html>
 <script>
 const TOKEN = __TOKEN__;
 const $ = (id) => document.getElementById(id);
+
+const ICON_ATTRS = 'class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+const ICONS = {
+  "chevron-up":    '<path d="m18 15-6-6-6 6"/>',
+  "chevron-left":  '<path d="m15 18-6-6 6-6"/>',
+  "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+  "folder":        '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  "refresh":       '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  "copy":          '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  "trash":         '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  "x":             '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+};
+function iconSvg(name) {
+  const body = ICONS[name];
+  return body ? `<svg ${ICON_ATTRS}>${body}</svg>` : "";
+}
+function hydrateIcons(root = document) {
+  root.querySelectorAll("[data-icon]").forEach((el) => {
+    const svg = iconSvg(el.dataset.icon);
+    if (svg) el.innerHTML = svg;
+  });
+}
 
 const I18N = {
   zh: {
@@ -3518,6 +3566,7 @@ const I18N = {
     st_active_badge: "启用", st_btn_disable: "禁用", st_btn_enable: "启用",
     st_off_badge: "已禁", st_off_tip: "已禁用（保留文件，不主动比对）",
     resizer_tip: "拖拽调整侧栏宽度（双击重置）",
+    sec_collapse: "折叠", sec_expand: "展开",
     btn_prev_tip: "上一张 (←)", btn_next_tip: "下一张 (→)",
     state_idle: "空闲", state_run: "运行中", state_disc: "找模板中",
     prog_wait: "等待开始", prog_done: "已完成", prog_cur: "正在处理: ",
@@ -3630,6 +3679,7 @@ const I18N = {
     st_active_badge: "On", st_btn_disable: "Disable", st_btn_enable: "Enable",
     st_off_badge: "Off", st_off_tip: "Disabled (file kept, skipped in matching)",
     resizer_tip: "Drag to resize sidebar (double-click to reset)",
+    sec_collapse: "Collapse", sec_expand: "Expand",
     btn_prev_tip: "Prev (←)", btn_next_tip: "Next (→)",
     state_idle: "Idle", state_run: "Running", state_disc: "Scanning",
     prog_wait: "Ready", prog_done: "Done", prog_cur: "Working: ",
@@ -3850,13 +3900,29 @@ async function checkDirsStatus(immediate = false, showLoading = false) {
   dirCheckTimer = setTimeout(run, 380);
 }
 
+function updateCardCollapseBtn(card) {
+  const btn = card && card.querySelector(":scope > .card-title .card-collapse-btn");
+  if (!btn) return;
+  const expanded = !card.classList.contains("collapsed");
+  const lbl = t(expanded ? "sec_collapse" : "sec_expand");
+  btn.setAttribute("aria-expanded", String(expanded));
+  btn.setAttribute("aria-label", lbl);
+  btn.title = lbl;
+  btn.removeAttribute("data-tip");
+}
+function updateAllCardCollapseBtns() {
+  document.querySelectorAll(".sidebar .card[data-card-id]").forEach(updateCardCollapseBtn);
+}
+
 function applyLang() {
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   $("btnLang").textContent = lang === "en" ? "中文" : "EN";
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
-  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); el.removeAttribute("data-tip"); });
+  document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel)); });
   document.querySelectorAll("[data-i18n-tip]").forEach((el) => { el.setAttribute("data-tip", t(el.dataset.i18nTip)); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  updateAllCardCollapseBtns();
   renderInCount();
   if (lastDirStats) renderDirStats(lastDirStats);
   if (lastStatus) applyStatus(lastStatus);
@@ -4239,7 +4305,7 @@ function renderStamps(stamps) {
       : "";
     d.innerHTML = `
       <button class="st-toggle" title="${isOff ? t("btn_enable_stamp") : t("btn_disable_stamp")}">${isOff ? t("st_off_badge") : "⊘"}</button>
-      <button class="st-del" title="${t("btn_del_stamp")}">×</button>
+      <button class="st-del" title="${t("btn_del_stamp")}" aria-label="${t("btn_del_stamp")}">${iconSvg("trash")}</button>
       <div class="st-img-wrap">
         ${st.thumb ? `<img src="${st.thumb}" />` : ''}
         ${dupBadgeHtml}
@@ -4700,7 +4766,11 @@ document.querySelectorAll(".dir-browse-btn").forEach((btn) => {
     if (!meta) return;
     const allBtns = [...document.querySelectorAll(".dir-browse-btn")];
     allBtns.forEach((b) => { b.disabled = true; });
-    btn.textContent = t("btn_browsing");
+    btn.classList.add("is-busy");
+    btn.setAttribute("aria-busy", "true");
+    btn.title = t("btn_browsing");
+    btn.setAttribute("aria-label", t("btn_browsing"));
+    btn.removeAttribute("data-tip");
     try {
       const r = await apiPost("/api/dirs/pick", { key, current: $(meta.inputId).value });
       if (!r.ok) {
@@ -4717,7 +4787,14 @@ document.querySelectorAll(".dir-browse-btn").forEach((btn) => {
     } catch (e) {
       toast(e.message, 3600);
     } finally {
-      allBtns.forEach((b) => { b.disabled = false; b.textContent = t("btn_browse"); });
+      btn.classList.remove("is-busy");
+      btn.removeAttribute("aria-busy");
+      allBtns.forEach((b) => {
+        b.disabled = false;
+        b.title = t("btn_browse_tip");
+        b.setAttribute("aria-label", t("btn_browse_tip"));
+        b.removeAttribute("data-tip");
+      });
     }
   };
 });
@@ -5309,11 +5386,11 @@ window.addEventListener("message", (e) => {
     const title = card.querySelector(":scope > .card-title");
     if (!title) return;
     if (saved[id]) card.classList.add("collapsed");
-    title.setAttribute("aria-expanded", String(!card.classList.contains("collapsed")));
+    updateCardCollapseBtn(card);
     title.addEventListener("click", (e) => {
-      if (e.target.closest("button, label, input, select, a")) return;
+      if (e.target.closest("button:not(.card-collapse-btn), label, input, select, a")) return;
       const col = card.classList.toggle("collapsed");
-      title.setAttribute("aria-expanded", String(!col));
+      updateCardCollapseBtn(card);
       if (col) saved[id] = 1;
       else delete saved[id];
       localStorage.setItem(KEY, JSON.stringify(saved));
@@ -5488,6 +5565,7 @@ window.addEventListener("message", (e) => {
   const savedTab = hashTab || localStorage.getItem("wm_main_tab") || "batch";
   if (savedTab === "fix") switchMainTab("fix");
 
+  hydrateIcons();
   applySidebarWidth(sidebarW, false);
   loadPrefs();
   applyLang();
