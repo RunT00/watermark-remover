@@ -1310,11 +1310,12 @@ WEB_HTML = r"""<!DOCTYPE html>
     --ok: #22c55e;
     --warn: #f59e0b;
     --danger: #ef4444;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   * { box-sizing: border-box; user-select: none; }
-  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 var(--font-sans); overflow: hidden; }
   .app {
     --left-w: 240px; --right-w: 278px;
     display: grid; grid-template-rows: 46px 1fr 28px;

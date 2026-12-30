@@ -2590,13 +2590,15 @@ BATCH_HTML = r"""<!DOCTYPE html>
     --purple: #a78bfa;
     --bad: #ef4444;
     --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Microsoft YaHei", sans-serif;
+    font: 13px/1.45 var(--font-sans);
     overflow: hidden;
   }
   .app { display: grid; grid-template-rows: 54px 1fr; height: 100vh; }
@@ -2734,7 +2736,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .region-input-wrap textarea {
     flex: 1; width: 100%; height: 100%; min-height: 0; resize: none; border: 0; border-radius: 0;
     background: transparent; color: var(--text); padding: 7px 9px; outline: none;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; line-height: 1.5;
+    font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
   }
   .region-resizer-y {
     height: 7px; cursor: row-resize; touch-action: none; user-select: none;
@@ -2776,7 +2778,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
     padding: 6px 8px; font-size: 12px; outline: none; width: 100%; font-family: inherit;
     transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
   }
-  .field textarea { resize: none; min-height: 60px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+  .field textarea { resize: none; min-height: 60px; font-family: var(--font-mono); font-size: 11px; }
   .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 124, 255, .15); }
   .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
@@ -3012,7 +3014,7 @@ BATCH_HTML = r"""<!DOCTYPE html>
   .log-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
   .log-body {
     flex: 1; min-height: 0; padding: 8px 12px; overflow-y: auto;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 11.5px; color: #b7c2d6; white-space: pre-wrap; line-height: 1.55;
   }
 
